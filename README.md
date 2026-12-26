@@ -59,7 +59,13 @@ Junte o `UE4SS.log` do **host** e o de **quem entrou**, antes de reabrir o jogo.
 
 **Janela do UE4SS toda branca:** em `UE4SS-settings.ini`, deixe `GraphicsAPI = dx11` e reabra o jogo.
 
-## v5.6 (em teste: zumbis e animais parados)
+## v5.6 (em teste: travar quando alguém morre)
+
+- O jogo sempre mexe no jogador nº 1 do PC quando alguém morre ou renasce. No host, isso tirava o controle de quem estava vivo. Agora o mod devolve o personagem.
+- Quem entrou na partida e morreu volta sozinho ao lado do host em cerca de 5 segundos. Não precisa clicar em renascer.
+- O host que morre renasce pela tela normal do jogo.
+
+## v5.5 (zumbis e animais parados)
 
 O mapa de caminhos da IA fica no mundo `PersistentLevel`. Hospedando com o `LongdownValley` direto, zumbis e animais nascem mas não andam.
 

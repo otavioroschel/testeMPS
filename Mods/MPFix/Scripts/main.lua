@@ -224,6 +224,7 @@ local function WatchDeaths(pc)
                 Me.deaths = (Me.deaths or 0) + 1
                 if not Same(c, pawn) and not Same(c, Me.char) then
                     Log("Outro jogador morreu: " .. Name(c))
+                    Me.otherDied = now
                     Me.checks = { now + 1, now + 4, now + 8 }
                 end
             end
@@ -416,8 +417,34 @@ end
 
 -- O host nunca perde o proprio personagem vivo por causa da morte de outro.
 local function KeepHostBody(pc, remote)
+    local world = Addr(pc:GetWorld())
+    if Me.world ~= world then Me = { dead = {}, world = world } end   -- outro mundo: esquece tudo
     local pawn, mine = PawnOf(pc), Me.char
     local alive = Valid(mine) and not IsDead(mine)
+    if alive then
+        Me.loc, Me.died = mine:K2_GetActorLocation(), false
+    elseif Valid(mine) then
+        Me.died = true
+    end
+    -- O jogo apagou o personagem do host (vivo) na morte de outro: faz um novo no mesmo lugar.
+    if not Valid(pawn) and not Valid(mine) and Me.loc and not Me.died and #remote > 0
+        and Me.otherDied and os.clock() - Me.otherDied < 60 then
+        Me.missing = Me.missing or os.clock()
+        if os.clock() - Me.missing < 4 then return end
+        local class = StaticFindObject("/Game/Blueprints/BP_PlayerCharacter.BP_PlayerCharacter_C")
+        local new = pc:GetWorld():SpawnActor(class, { X = Me.loc.X, Y = Me.loc.Y, Z = Me.loc.Z + 60 },
+            { Pitch = 0, Yaw = 0, Roll = 0 })
+        Me.otherDied, Me.missing = nil, nil                            -- uma tentativa por morte
+        if Valid(new) then
+            pc:Possess(new)
+            Me.char = new
+            Release(pc, new)
+            Log("O jogo apagou o seu personagem; criei outro no mesmo lugar (sem os itens)")
+        else
+            Log("AVISO: o jogo apagou o seu personagem e nao consegui criar outro")
+        end
+        return
+    end
     if #remote == 0 or not alive or Same(pawn, mine) then
         Me.missing = nil
         if IsPlayerCharacter(pawn) then Me.char = pawn end
@@ -455,8 +482,8 @@ end
 
 local waitingHost = false
 local function HostTick(localPC, remote)
-    Try("Mortes", function() WatchDeaths(localPC) end)
     Try("Personagem do host", function() KeepHostBody(localPC, remote) end)
+    Try("Mortes", function() WatchDeaths(localPC) end)
     if IsPlayerCharacter(PawnOf(localPC)) then Try("IA", AICensus) end
     for _, st in pairs(Players) do st.alive = false end
     if #remote > 0 then
