@@ -1,0 +1,386 @@
+-- MPFix v5.0 - SurrounDead (UE 5.6)
+-- Baseado no SurrounDead-MP-Fix de Seebrasse345 (MIT).
+-- O MESMO arquivo serve para o host e para quem entra: o papel e detectado sozinho.
+--
+-- Por que a v4.12 falhava: ela usava pc:GetPawn(), que nao existe para o Lua neste
+-- jogo (o nome exposto e K2_GetPawn). O mod nunca via o personagem que criava e
+-- fazia outro a cada 9 segundos.
+
+local VERSION = "5.0"
+
+local Config = {
+    LoopMs = 1000,          -- intervalo da checagem
+    JoinGrace = 4,          -- segundos ate criar o personagem de quem entrou
+    RetryEvery = 10,        -- segundos entre tentativas
+    MaxAttempts = 5,        -- depois disso para (F6 no host libera de novo)
+    DeathGrace = 20,        -- espera o respawn do proprio jogo antes de agir
+    MaxClientRestarts = 5,
+    MaxAckRetries = 10,
+    UndergroundZ = -5000,
+}
+
+local PLAYER_CLASS = "BP_PlayerCharacter"
+
+local function Log(msg) print("[MPFix] " .. tostring(msg) .. "\n") end
+
+local function Valid(o)
+    if o == nil then return false end
+    local ok, r = pcall(function() return o:IsValid() end)
+    return ok and r == true
+end
+
+-- Executa e registra o erro em vez de esconder.
+local function Try(label, fn)
+    local ok, r = pcall(fn)
+    if not ok then Log("ERRO " .. label .. ": " .. tostring(r)); return nil end
+    return r
+end
+
+local function Addr(o) return Valid(o) and tostring(o:GetAddress()) or "nil" end
+
+local function Name(o)
+    if not Valid(o) then return "nenhum" end
+    local ok, r = pcall(function() return o:GetFullName() end)
+    if not ok then return "?" end
+    return tostring(r):match("([^%.:]+)$") or tostring(r)
+end
+
+local function Same(a, b) return Valid(a) and Valid(b) and Addr(a) == Addr(b) end
+
+-- Le uma propriedade que guarda outro objeto. Devolve nil se estiver vazia.
+local function Obj(owner, prop)
+    if not Valid(owner) then return nil end
+    local ok, r = pcall(function() return owner[prop] end)
+    if ok and Valid(r) then return r end
+    return nil
+end
+
+local function PawnOf(pc)
+    local p = Obj(pc, "Pawn")
+    if p then return p end
+    local ok, r = pcall(function() return pc:K2_GetPawn() end)
+    if ok and Valid(r) then return r end
+    return nil
+end
+
+local function IsPlayerCharacter(pawn)
+    if not Valid(pawn) then return false end
+    local ok, n = pcall(function() return pawn:GetClass():GetFullName() end)
+    return ok and tostring(n):find(PLAYER_CLASS, 1, true) ~= nil
+end
+
+local function KSL() return StaticFindObject("/Script/Engine.Default__KismetSystemLibrary") end
+
+local function Controllers()
+    local localPC, remote = nil, {}
+    for _, pc in ipairs(FindAllOf("PlayerController") or {}) do
+        if Valid(pc) then
+            local ok, isLocal = pcall(function() return pc:IsLocalController() end)
+            if ok and isLocal then
+                localPC = localPC or pc
+            elseif ok then
+                remote[#remote + 1] = pc
+            end
+        end
+    end
+    return localPC, remote
+end
+
+-- "solo", "host" ou "cliente"
+local function Role(pc)
+    local ksl = KSL()
+    if not Valid(ksl) or not Valid(pc) then return nil end
+    local ok, r = pcall(function()
+        if ksl:IsStandalone(pc) then return "solo" end
+        return ksl:IsServer(pc) and "host" or "cliente"
+    end)
+    return ok and r or nil
+end
+
+local function FixMovement(pawn)
+    local move = Obj(pawn, "CharacterMovement")
+    if move and move.MovementMode == 0 then
+        move:SetMovementMode(1, 0)
+        Log("Movimento estava desligado; religado")
+    end
+end
+
+------------------------------------------------------------------ HOST
+local Players = {}   -- por endereco do controller
+
+local function SpawnPoint(hostPawn, attempt)
+    local loc = hostPawn:K2_GetActorLocation()
+    -- cada tentativa usa um lado diferente do host, caso haja parede
+    local a = (attempt - 1) * (math.pi / 2)
+    return { X = loc.X + 200 * math.cos(a), Y = loc.Y + 200 * math.sin(a), Z = loc.Z + 60 }
+end
+
+local function PrepareForNetwork(pawn)
+    Try("SetReplicates", function() pawn:SetReplicates(true) end)
+    Try("SetReplicateMovement", function() pawn:SetReplicateMovement(true) end)
+    Try("SetNetDormancy", function() pawn:SetNetDormancy(0) end)
+    Try("Relevancia", function()
+        pawn.bOnlyRelevantToOwner = false
+        pawn.bAlwaysRelevant = true
+    end)
+    Try("Visivel", function() pawn:SetActorHiddenInGame(false) end)
+    Try("Movimento", function() FixMovement(pawn) end)
+    Try("ForceNetUpdate", function() pawn:ForceNetUpdate() end)
+end
+
+local function GiveCharacter(pc, st, hostPawn)
+    st.attempts = st.attempts + 1
+    st.lastAttempt = os.clock()
+    Log(string.format("Criando personagem para %s (tentativa %d/%d). Pawn atual: %s",
+        Name(pc), st.attempts, Config.MaxAttempts, Name(PawnOf(pc))))
+
+    -- reaproveita o que ja criamos, para nunca encher o mapa de copias
+    local pawn = st.spawned
+    if not Valid(pawn) then
+        pawn = Try("SpawnActor", function()
+            return hostPawn:GetWorld():SpawnActor(hostPawn:GetClass(),
+                SpawnPoint(hostPawn, st.attempts), { Pitch = 0, Yaw = 0, Roll = 0 })
+        end)
+        if not Valid(pawn) then
+            Log("SpawnActor nao criou nada (talvez sem espaco ao lado do host)")
+            return
+        end
+        st.spawned = pawn
+        Log("Criado: " .. Name(pawn))
+    end
+
+    PrepareForNetwork(pawn)
+    Try("Possess", function() pc:Possess(pawn) end)
+    if Same(PawnOf(pc), pawn) then
+        Log("OK: " .. Name(pc) .. " agora controla " .. Name(pawn))
+    else
+        Log("FALHOU: o host nao conseguiu entregar o personagem para " .. Name(pc))
+    end
+end
+
+local function CheckRemote(pc, hostPawn)
+    local key, now = Addr(pc), os.clock()
+    local st = Players[key]
+    if not st then
+        st = { seen = now, attempts = 0, lastAttempt = -1000, acks = 0 }
+        Players[key] = st
+        Log("Jogador entrou: " .. Name(pc))
+    end
+    st.alive = true
+
+    local pawn = PawnOf(pc)
+
+    if IsPlayerCharacter(pawn) then
+        if not Same(st.ready, pawn) then
+            st.ready, st.had, st.attempts, st.acks, st.acked = pawn, true, 0, 0, false
+            PrepareForNetwork(pawn)
+        end
+        st.lost = nil
+        -- o cliente confirma quando recebeu o personagem; se nao, avisa de novo
+        if not st.acked then
+            if Same(Obj(pc, "AcknowledgedPawn"), pawn) then
+                st.acked = true
+                Log("CONFIRMADO: o PC de " .. Name(pc) .. " recebeu o personagem")
+            elseif st.acks < Config.MaxAckRetries then
+                st.acks = st.acks + 1
+                Try("ClientRetryClientRestart", function() pc:ClientRetryClientRestart(pawn) end)
+                if st.acks == Config.MaxAckRetries then
+                    Log("AVISO: " .. Name(pc) .. " nao confirmou o personagem")
+                end
+            end
+        end
+        Try("Subsolo", function()
+            if pawn:K2_GetActorLocation().Z < Config.UndergroundZ then
+                pawn:K2_SetActorLocation(SpawnPoint(hostPawn, 1), false, {}, true)
+                Log("Jogador estava embaixo do mapa; trazido para perto do host")
+            end
+        end)
+        return
+    end
+
+    -- Ja teve personagem e agora controla outra coisa (veiculo, por exemplo): nao mexe.
+    if st.had and Valid(pawn) then st.lost = nil; return end
+
+    if st.had then
+        st.lost = st.lost or now
+        if now - st.lost < Config.DeathGrace then return end
+    elseif now - st.seen < Config.JoinGrace then
+        return
+    end
+
+    if st.attempts >= Config.MaxAttempts then
+        if not st.gaveUp then
+            st.gaveUp = true
+            Log("Desisti de " .. Name(pc) .. " apos " .. st.attempts .. " tentativas. F6 no host tenta de novo.")
+        end
+        return
+    end
+    if now - st.lastAttempt < Config.RetryEvery then return end
+    GiveCharacter(pc, st, hostPawn)
+end
+
+local waitingHost = false
+local function HostTick(localPC, remote)
+    for _, st in pairs(Players) do st.alive = false end
+    if #remote > 0 then
+        local hostPawn = PawnOf(localPC)
+        if IsPlayerCharacter(hostPawn) then
+            waitingHost = false
+            for _, pc in ipairs(remote) do
+                Try("CheckRemote", function() CheckRemote(pc, hostPawn) end)
+            end
+        else
+            for _, pc in ipairs(remote) do
+                local st = Players[Addr(pc)]
+                if st then st.alive = true end
+            end
+            if not waitingHost then
+                waitingHost = true
+                Log("Esperando o host ter personagem (a pe) para atender quem entrou")
+            end
+        end
+    end
+    for key, st in pairs(Players) do
+        if not st.alive then Players[key] = nil; Log("Jogador saiu") end
+    end
+end
+
+------------------------------------------------------------------ CLIENTE
+local Client = { restarts = 0 }
+
+local function EnsureInputMapping()
+    local imc = StaticFindObject("/Game/Input/IMC_General.IMC_General")
+    if not Valid(imc) then Log("AVISO: IMC_General nao encontrado"); return end
+    for _, sub in ipairs(FindAllOf("EnhancedInputLocalPlayerSubsystem") or {}) do
+        if Valid(sub) then
+            local has = false
+            pcall(function() has = sub:HasMappingContext(imc, {}) end)
+            if has ~= true then
+                sub:AddMappingContext(imc, 0, {
+                    bIgnoreAllPressedKeysUntilRelease = true,
+                    bForceImmediately = false,
+                    bNotifyUserSettings = false,
+                })
+                Log("Teclas do jogo ativadas")
+            end
+        end
+    end
+end
+
+local function PrepareClient(pc, pawn)
+    Log("Personagem chegou: " .. Name(pawn))
+    Try("ResetIgnoreInputFlags", function() pc:ResetIgnoreInputFlags() end)
+    Try("EnableInput", function() pawn:EnableInput(pc) end)
+    Try("InputMapping", EnsureInputMapping)
+    Try("InputMode", function()
+        local lib = StaticFindObject("/Script/UMG.Default__WidgetBlueprintLibrary")
+        lib:SetInputMode_GameOnly(pc, false)
+        pc.bShowMouseCursor = false
+    end)
+    Try("Movimento", function() FixMovement(pawn) end)
+    Try("Camera", function()
+        if not Same(pc:GetViewTarget(), pawn) then
+            pc:SetViewTargetWithBlend(pawn, 0, 0, 0, false)
+            Log("Camera presa ao personagem")
+        end
+    end)
+end
+
+local function ClientTick(pc)
+    local now, pawn = os.clock(), PawnOf(pc)
+    if not IsPlayerCharacter(pawn) then
+        if not Client.lastWait or now - Client.lastWait > 10 then
+            Client.lastWait = now
+            Log("Conectado, esperando o host mandar o personagem. Pawn atual: " .. Name(pawn))
+        end
+        return
+    end
+
+    if Client.pawn ~= Addr(pawn) then
+        Client.pawn, Client.since, Client.restarts, Client.done = Addr(pawn), now, 0, false
+        PrepareClient(pc, pawn)
+        return
+    end
+    if Client.done or now - Client.since < 2 then return end
+
+    -- Sem confirmacao ou sem InputComponent o motor nunca ligou os controles.
+    local acked, input = Same(Obj(pc, "AcknowledgedPawn"), pawn), Obj(pawn, "InputComponent")
+    if acked and input then
+        Client.done = true
+        Log("PRONTO: personagem com controles ativos (papel de rede "
+            .. tostring(Try("GetLocalRole", function() return pawn:GetLocalRole() end)) .. ", esperado 2)")
+    elseif Client.restarts < Config.MaxClientRestarts then
+        Client.restarts, Client.since = Client.restarts + 1, now
+        Log(string.format("Religando controles (%d/%d) confirmado=%s input=%s",
+            Client.restarts, Config.MaxClientRestarts, tostring(acked), tostring(input ~= nil)))
+        Try("ClientRestart", function() pc:ClientRestart(pawn) end)
+        PrepareClient(pc, pawn)
+    else
+        Client.done = true
+        Log("AVISO: os controles nao ligaram. Mande este UE4SS.log.")
+    end
+end
+
+------------------------------------------------------------------ LOOP
+local lastRole = nil
+
+local function Tick()
+    local pc, remote = Controllers()
+    if not pc then return end
+    local role = Role(pc)
+    if role ~= lastRole then
+        lastRole, Players, Client = role, {}, { restarts = 0 }
+        Log("Papel neste PC: " .. tostring(role))
+    end
+    if role == "host" then HostTick(pc, remote)
+    elseif role == "cliente" then ClientTick(pc) end
+end
+
+local function SafeTick() Try("Tick", Tick) end
+
+local function Info()
+    local pc, remote = Controllers()
+    Log("===== MPFix v" .. VERSION .. " =====")
+    Log("Papel: " .. tostring(pc and Role(pc)) .. " | jogadores remotos: " .. #remote)
+    local all = { pc }
+    for _, r in ipairs(remote) do all[#all + 1] = r end
+    for _, c in ipairs(all) do
+        Log("  " .. Name(c) .. " -> " .. Name(PawnOf(c)) .. " | confirmado: " .. Name(Obj(c, "AcknowledgedPawn")))
+    end
+end
+
+-- F6: host libera novas tentativas; cliente religa os controles.
+local function Retry()
+    Log("F6: tentando de novo")
+    for _, st in pairs(Players) do
+        st.attempts, st.lastAttempt, st.gaveUp, st.acks, st.acked = 0, -1000, nil, 0, false
+        st.lost = st.lost and -1000 or nil
+    end
+    Client = { restarts = 0 }
+    Tick()
+    Info()
+end
+
+local function OnGameThread(label, fn)
+    return function() ExecuteInGameThread(function() Try(label, fn) end) end
+end
+
+RegisterKeyBind(Key.F6, OnGameThread("F6", Retry))
+RegisterConsoleCommandHandler("mpfix", function() Try("mpfix", Retry); return true end)
+RegisterConsoleCommandHandler("mpinfo", function() Try("mpinfo", Info); return true end)
+
+-- Objetos do Unreal so podem ser usados na thread do jogo.
+if LoopInGameThreadWithDelay then
+    LoopInGameThreadWithDelay(Config.LoopMs, SafeTick)
+else
+    local busy = false
+    LoopAsync(Config.LoopMs, function()
+        if not busy then
+            busy = true
+            ExecuteInGameThread(function() SafeTick(); busy = false end)
+        end
+        return false
+    end)
+end
+
+Log("v" .. VERSION .. " carregado | F6 = tentar de novo | console: mpinfo, mpfix")

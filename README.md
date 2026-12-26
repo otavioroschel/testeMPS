@@ -1,0 +1,66 @@
+# SurrounDead MP Fix v5.0
+
+Correção não oficial para jogar SurrounDead com amigos. Todo mundo instala **o mesmo pacote**: o mod descobre sozinho se o PC está hospedando ou entrando.
+
+> O jogo ainda não tem co-op oficial. Inventário, zumbis, veículos, morte e save podem falhar para quem entra. **Faça cópia do save antes.** A v5.0 passou em testes simulados, mas precisa ser confirmada em partida real.
+
+## Instalar (todos)
+
+1. Feche o jogo.
+2. Em **Code > Download ZIP**, baixe e extraia a pasta inteira.
+3. Rode `instalar.bat` e, se ele pedir, arraste a pasta que tem o `SurrounDead.exe`.
+4. Quem vai entrar digita o IP do host. Quem vai hospedar só aperta Enter.
+
+O instalador faz backup em `MPFix_backup_...`, dentro da pasta do jogo.
+
+## Hospedar
+
+1. No roteador, abra a porta **7777 UDP** para o seu PC. TCP não basta.
+2. Libere o jogo no Firewall do Windows (redes privadas e públicas).
+3. No menu do jogo, aperte **F8**.
+4. Espere seu personagem aparecer e fique a pé, em lugar aberto. Quem entrar nasce ao seu lado.
+5. Passe seu IP público aos amigos em conversa particular.
+
+Se a porta estiver certa e ninguém conectar, sua internet pode usar CGNAT. Nesse caso, outro amigo hospeda ou todos usam uma VPN de jogo (Radmin VPN, ZeroTier, Tailscale) e o IP dela.
+
+## Entrar
+
+No menu do jogo, aperte **F9**. Para trocar o IP depois, edite `Mods\SurrounDeadMPMenu\join_ip.txt`, por exemplo `200.1.2.3:7777`.
+
+## Trocar o host
+
+Ninguém reinstala nada. O novo host abre a porta 7777 UDP e aperta F8; os outros trocam o IP no `join_ip.txt` e apertam F9.
+
+## Teclas
+
+| Tecla | Função |
+|---|---|
+| F6 | Tentar de novo (host: recria quem ficou sem personagem; cliente: religa os controles) |
+| F7 | Escreve no log se está hospedando ou conectado |
+| F8 | Hospedar |
+| F9 | Entrar |
+| F10 | Console do jogo (`mpinfo` mostra o estado de todos) |
+
+## Deu problema?
+
+Junte o `UE4SS.log` do **host** e o de **quem entrou**, antes de reabrir o jogo. Ficam em `SurrounDead\Binaries\Win64`.
+
+| No log | Significa |
+|---|---|
+| Host: `CONFIRMADO` | O PC do amigo recebeu o personagem |
+| Host: `nao confirmou o personagem` | Criado no host, mas não chegou ao amigo |
+| Cliente: `PRONTO` | Personagem recebido e controles ligados |
+| Cliente: `esperando o host mandar` | Conectou, mas ainda está sem personagem |
+
+## O que mudou da v4.12
+
+- O mod usava `GetPawn()`, que não existe para o Lua neste jogo. Ele não via o personagem criado e fazia outro a cada 9 segundos. Agora usa `Pawn`/`K2_GetPawn`.
+- A v4.12 publicada tinha erro de sintaxe e nem carregava.
+- Tudo roda na thread do jogo; antes rodava fora dela, o que pode causar crashes.
+- Tentativas limitadas, sem cópias sobrando no mapa.
+- O host confere se o amigo recebeu o personagem e avisa de novo se preciso.
+- `MPSpawnFix_P.pak` saiu, porque também criava personagens. O carregador de mods `.pak` (BPModLoaderMod) fica desligado.
+
+## Créditos
+
+Baseado em [SurrounDead-MP-Fix](https://github.com/Seebrasse345/SurrounDead-MP-Fix), de Seebrasse345 (licença MIT, conforme o README original). Usa [UE4SS](https://github.com/UE4SS-RE/RE-UE4SS).
