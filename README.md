@@ -1,8 +1,8 @@
-# SurrounDead MP Fix v5.4
+# SurrounDead MP Fix v5.5
 
 Correção não oficial para jogar SurrounDead com amigos. Todo mundo instala **o mesmo pacote**: o mod descobre sozinho se o PC está hospedando ou entrando.
 
-> O jogo ainda não tem co-op oficial. Inventário, zumbis, veículos, morte e save podem falhar para quem entra. **Faça cópia do save antes.** A v5.4 passou em testes simulados, mas precisa ser confirmada em partida real.
+> O jogo ainda não tem co-op oficial. Inventário, zumbis, veículos, morte e save podem falhar para quem entra. **Faça cópia do save antes.** A v5.5 passou em testes simulados, mas precisa ser confirmada em partida real.
 
 ## Primeira vez (todos)
 
@@ -66,6 +66,18 @@ Junte o `UE4SS.log` do **host** e o de **quem entrou**, antes de reabrir o jogo.
 **`Fatal Error: PS scan timed out`:** o `UE4SS.dll` é de uma versão antiga. O certo tem cerca de 20 MB (v4.0.0). Feche o jogo e instale este pacote de novo.
 
 **Janela do UE4SS toda branca:** em `UE4SS-settings.ini`, deixe `GraphicsAPI = dx11` e reabra o jogo.
+
+## v5.5 (em teste: zumbis e animais parados)
+
+O mapa de caminhos da IA fica no mundo `PersistentLevel`. Hospedando com o `LongdownValley` direto, zumbis e animais nascem mas não andam.
+
+Para testar o jeito novo, **só o host** escreve `PersistentLevel` em `Mods\SurrounDeadMPMenu\host_map.txt`. No jogo:
+
+1. O host aperta F8. O menu abre de novo, já hospedando.
+2. O host entra no jogo normalmente pelo menu (Continuar ou Novo Jogo).
+3. Com ele andando no mapa, os amigos apertam F9. Quem entra **não clica em nada** no menu.
+
+Para voltar ao jeito antigo, escreva `LongdownValley` no lugar. O log do host mostra `IA: ... andando | NavMesh: ...`.
 
 ## v5.4
 

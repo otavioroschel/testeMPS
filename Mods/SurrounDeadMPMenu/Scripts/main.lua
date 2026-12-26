@@ -1,4 +1,4 @@
--- SurrounDeadMPMenu v2.0: F8 = hospedar, F9 = entrar, F7 = status.
+-- SurrounDeadMPMenu v2.1: F8 = hospedar, F9 = entrar, F7 = status.
 -- So abre/entra na partida. Personagem e controles ficam com o MPFix.
 
 local function Log(msg) print("[MPMenu] " .. tostring(msg) .. "\n") end
@@ -42,7 +42,12 @@ local function Console(cmd)
 end
 
 local function Host()
-    Console("open " .. ReadSetting("host_map.txt", "LongdownValley") .. "?listen")
+    local map = ReadSetting("host_map.txt", "LongdownValley")
+    if not map:match("^[%w_/]+$") then Log("host_map.txt invalido: " .. map); return end
+    Console("open " .. map .. "?listen")
+    if map == "PersistentLevel" then
+        Log("O menu vai abrir de novo, ja hospedando. Entre no seu jogo por ele normalmente.")
+    end
 end
 
 local function Join()
@@ -76,4 +81,4 @@ end
 Bind(Key.F7, Status)
 Bind(Key.F8, Host)
 Bind(Key.F9, Join)
-Log("v2.0 carregado | F8 = hospedar | F9 = entrar | F7 = status")
+Log("v2.1 carregado | F8 = hospedar | F9 = entrar | F7 = status")

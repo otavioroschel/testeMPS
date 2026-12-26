@@ -1,4 +1,4 @@
--- MPFix v5.4 - SurrounDead (UE 5.6)
+-- MPFix v5.5 - SurrounDead (UE 5.6)
 -- Baseado no SurrounDead-MP-Fix de Seebrasse345 (MIT).
 -- O MESMO arquivo serve para o host e para quem entra: o papel e detectado sozinho.
 --
@@ -6,7 +6,7 @@
 -- jogo (o nome exposto e K2_GetPawn). O mod nunca via o personagem que criava e
 -- fazia outro a cada 9 segundos.
 
-local VERSION = "5.4"
+local VERSION = "5.5"
 
 local Config = {
     LoopMs = 1000,          -- intervalo da checagem
@@ -21,6 +21,7 @@ local Config = {
 }
 
 local PLAYER_CLASS = "BP_PlayerCharacter"
+local GAME_MAP = "LongdownValley"
 
 local function Log(msg) print("[MPFix] " .. tostring(msg) .. "\n") end
 
@@ -126,6 +127,30 @@ local function Movement(pawn)
             tostring(pawn.RemoteRole), tostring(m and m.MovementMode), tostring(m and m.MaxWalkSpeed))
     end)
     return "Movimento: " .. tostring(r)
+end
+
+-- Conta zumbis e animais e quantos estao andando. Sem NavMesh (mapa de caminhos)
+-- eles nascem mas ficam parados: acontece ao abrir o LongdownValley direto.
+local Census = { count = 0 }
+local function AICensus()
+    if Census.count >= 8 or (Census.last and os.clock() - Census.last < 30) then return end
+    Census.last, Census.count = os.clock(), Census.count + 1
+    local total, moving, off = 0, 0, 0
+    for _, class in ipairs({ "BP_MasterZombie_C", "BP_AnimalDeer_C", "BP_AnimalRabbit_C", "BP_AnimalBear_C" }) do
+        for _, ai in ipairs(FindAllOf(class) or {}) do
+            if Valid(ai) then
+                total = total + 1
+                local v = ai:GetVelocity()
+                if v.X ^ 2 + v.Y ^ 2 > 25 then moving = moving + 1 end
+                local m = Obj(ai, "CharacterMovement")
+                if m and m.MovementMode == 0 then off = off + 1 end
+            end
+        end
+    end
+    local nav = 0
+    for _, n in ipairs(FindAllOf("RecastNavMesh") or {}) do if Valid(n) then nav = nav + 1 end end
+    Log(string.format("IA: %d zumbis/animais, %d andando, %d com movimento desligado | NavMesh: %d",
+        total, moving, off, nav))
 end
 
 ------------------------------------------------------------------ HOST
@@ -280,6 +305,7 @@ end
 
 local waitingHost = false
 local function HostTick(localPC, remote)
+    if IsPlayerCharacter(PawnOf(localPC)) then Try("IA", AICensus) end
     for _, st in pairs(Players) do st.alive = false end
     if #remote > 0 then
         local hostPawn = PawnOf(localPC)
@@ -333,8 +359,48 @@ local function FixClientMovement(pawn)
     end
 end
 
+-- Quando o host abre o mundo completo (PersistentLevel), o mapa do jogo e carregado
+-- dentro dele. So liga o boneco depois disso, senao ele cai no vazio.
+local function MapReady(pc)
+    local world = pc:GetWorld()
+    if not Valid(world) or not world:GetFullName():find("PersistentLevel.PersistentLevel", 1, true) then
+        return true
+    end
+    for _, level in ipairs(FindAllOf("LevelStreamingDynamic") or {}) do
+        if Valid(level) and level:GetWorldAssetPackageFName():ToString():find(GAME_MAP, 1, true) then
+            if level:IsLevelVisible() then return true end
+            local now = os.clock()
+            if not Client.mapAsk or now - Client.mapAsk > 5 then
+                Client.mapAsk = now
+                Log("Carregando o mapa " .. GAME_MAP .. "...")
+                level:SetShouldBeLoaded(true)
+                level:SetShouldBeVisible(true)
+            end
+            return false
+        end
+    end
+    if not Client.mapMissing then
+        Client.mapMissing = true
+        Log("AVISO: nao achei o mapa " .. GAME_MAP .. " neste mundo")
+    end
+    return true
+end
+
+local function HideMenus()
+    for _, w in ipairs(FindAllOf("UserWidget") or {}) do
+        if Valid(w) then
+            local name = w:GetClass():GetFullName()
+            if (name:find("MainMenu", 1, true) or name:find("LoadingScreen", 1, true)) and w:IsInViewport() then
+                w:RemoveFromParent()
+                Log("Tela fechada: " .. (name:match("([^%.]+)$") or name))
+            end
+        end
+    end
+end
+
 local function PrepareClient(pc, pawn)
     Log("Personagem chegou: " .. Name(pawn))
+    Try("Menus", HideMenus)
     Try("ResetIgnoreInputFlags", function() pc:ResetIgnoreInputFlags() end)
     Try("EnableInput", function() pawn:EnableInput(pc) end)
     Try("InputMapping", EnsureInputMapping)
@@ -363,6 +429,7 @@ local function ClientTick(pc)
         return
     end
 
+    if Client.pawn ~= Addr(pawn) and Try("Mapa", function() return MapReady(pc) end) == false then return end
     if Client.pawn ~= Addr(pawn) then
         Client.pawn, Client.since, Client.restarts, Client.done = Addr(pawn), now, 0, false
         Client.arrived, Client.roleChecked = now, false
@@ -489,6 +556,7 @@ local function Tick()
         lastRole, Players, Client = role, {}, { restarts = 0 }
         Log("Papel neste PC: " .. tostring(role))
         ProbeReset()
+        Census.count, Census.last = 0, nil
     end
     if role == "host" then HostTick(pc, remote)
     elseif role == "cliente" then ClientTick(pc) end
