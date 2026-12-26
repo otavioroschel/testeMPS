@@ -1,8 +1,8 @@
-# SurrounDead MP Fix v5.5
+# SurrounDead MP Fix v5.6
 
 Correção não oficial para jogar SurrounDead com amigos. Todo mundo instala **o mesmo pacote**: o mod descobre sozinho se o PC está hospedando ou entrando.
 
-> O jogo ainda não tem co-op oficial. Inventário, zumbis, veículos, morte e save podem falhar para quem entra. **Faça cópia do save antes.** A v5.5 passou em testes simulados, mas precisa ser confirmada em partida real.
+> O jogo ainda não tem co-op oficial. Inventário, zumbis, veículos, morte e save podem falhar para quem entra. **Faça cópia do save antes.** A v5.6 passou em testes simulados, mas precisa ser confirmada em partida real.
 
 ## Instalar e atualizar (um arquivo só)
 
@@ -59,7 +59,7 @@ Junte o `UE4SS.log` do **host** e o de **quem entrou**, antes de reabrir o jogo.
 
 **Janela do UE4SS toda branca:** em `UE4SS-settings.ini`, deixe `GraphicsAPI = dx11` e reabra o jogo.
 
-## v5.5 (em teste: zumbis e animais parados)
+## v5.6 (em teste: zumbis e animais parados)
 
 O mapa de caminhos da IA fica no mundo `PersistentLevel`. Hospedando com o `LongdownValley` direto, zumbis e animais nascem mas não andam.
 

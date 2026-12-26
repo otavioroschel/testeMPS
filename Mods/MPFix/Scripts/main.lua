@@ -1,4 +1,4 @@
--- MPFix v5.5 - SurrounDead (UE 5.6)
+-- MPFix v5.6 - SurrounDead (UE 5.6)
 -- Baseado no SurrounDead-MP-Fix de Seebrasse345 (MIT).
 -- O MESMO arquivo serve para o host e para quem entra: o papel e detectado sozinho.
 --
@@ -6,14 +6,15 @@
 -- jogo (o nome exposto e K2_GetPawn). O mod nunca via o personagem que criava e
 -- fazia outro a cada 9 segundos.
 
-local VERSION = "5.5"
+local VERSION = "5.6"
 
 local Config = {
     LoopMs = 1000,          -- intervalo da checagem
     JoinGrace = 4,          -- segundos ate criar o personagem de quem entrou
     RetryEvery = 10,        -- segundos entre tentativas
     MaxAttempts = 5,        -- depois disso para (F6 no host libera de novo)
-    DeathGrace = 20,        -- espera o respawn do proprio jogo antes de agir
+    DeathGrace = 20,        -- personagem sumiu sem sinal de morte: espera antes de agir
+    RespawnDelay = 5,       -- segundos ate quem morreu voltar ao lado do host
     MaxClientRestarts = 5,
     MaxAckRetries = 10,
     UndergroundZ = -5000,
@@ -109,6 +110,11 @@ local function MayWalk(pawn)
     return not (ok and Valid(parent))   -- preso a um veiculo, por exemplo
 end
 
+local function IsDead(pawn)
+    local ok, d = pcall(function() return pawn["PlayerDead?"] end)
+    return ok and d == true
+end
+
 -- Devolve true se precisou religar.
 local function FixMovement(pawn)
     local move = Obj(pawn, "CharacterMovement")
@@ -151,6 +157,83 @@ local function AICensus()
     for _, n in ipairs(FindAllOf("RecastNavMesh") or {}) do if Valid(n) then nav = nav + 1 end end
     Log(string.format("IA: %d zumbis/animais, %d andando, %d com movimento desligado | NavMesh: %d",
         total, moving, off, nav))
+end
+
+------------------------------------------------------------------ MORTE
+-- O jogo foi feito para um jogador: quando ALGUEM morre ou renasce, ele mexe em
+-- GetPlayerController(0), que e sempre o jogador DESTE PC. Por isso quem esta vivo
+-- travava, e o personagem novo de quem morreu ia parar na mao do host.
+local Me = { dead = {} }   -- char: meu personagem | deaths: mortes ja vistas
+
+local function CloseScreens(...)
+    local closed = false
+    for _, w in ipairs(FindAllOf("UserWidget") or {}) do
+        if Valid(w) then
+            local name = w:GetClass():GetFullName()
+            for _, part in ipairs({ ... }) do
+                if name:find(part, 1, true) and w:IsInViewport() then
+                    w:RemoveFromParent()
+                    closed = true
+                    Log("Tela fechada: " .. (name:match("([^%.]+)$") or name))
+                    break
+                end
+            end
+        end
+    end
+    return closed
+end
+
+local function GameInput(pc)
+    local lib = StaticFindObject("/Script/UMG.Default__WidgetBlueprintLibrary")
+    lib:SetInputMode_GameOnly(pc, false)
+    pc.bShowMouseCursor = false
+end
+
+local function Look(pc, pawn)
+    if not Same(pc:GetViewTarget(), pawn) then
+        pc:SetViewTargetWithBlend(pawn, 0, 0, 0, false)
+        Log("Camera presa ao personagem")
+    end
+end
+
+-- Devolve o controle a quem esta VIVO.
+local function Release(pc, pawn)
+    Try("Estado", function()
+        Log("Antes de soltar: " .. Name(pawn) .. " | " .. Movement(pawn) .. " | entrada ignorada="
+            .. tostring(pc:IsMoveInputIgnored()) .. " | camera=" .. Name(pc:GetViewTarget()))
+    end)
+    Try("ResetIgnoreInputFlags", function() pc:ResetIgnoreInputFlags() end)
+    Try("EnableInput", function() pawn:EnableInput(pc) end)
+    Try("Movimento", function() FixMovement(pawn) end)
+    Try("Camera", function() Look(pc, pawn) end)
+    Try("Tela de morte", function()
+        if CloseScreens("RespawnScreen", "ScreenPermadeath") then GameInput(pc) end
+    end)
+end
+
+-- Outro jogador morreu? Entao confere os meus controles por alguns segundos.
+local function WatchDeaths(pc)
+    local now, pawn = os.clock(), PawnOf(pc)
+    for _, c in ipairs(FindAllOf("BP_PlayerCharacter_C") or {}) do
+        if Valid(c) then
+            local key = Addr(c)
+            if not IsDead(c) then
+                Me.dead[key] = nil
+            elseif not Me.dead[key] then
+                Me.dead[key] = true
+                Me.deaths = (Me.deaths or 0) + 1
+                if not Same(c, pawn) and not Same(c, Me.char) then
+                    Log("Outro jogador morreu: " .. Name(c))
+                    Me.checks = { now + 1, now + 4, now + 8 }
+                end
+            end
+        end
+    end
+    if Me.checks and Me.checks[1] and now >= Me.checks[1]
+        and IsPlayerCharacter(pawn) and not IsDead(pawn) then
+        table.remove(Me.checks, 1)
+        Release(pc, pawn)
+    end
 end
 
 ------------------------------------------------------------------ HOST
@@ -227,6 +310,10 @@ local function GiveCharacter(pc, st, hostPawn)
         Log("Criado: " .. Name(pawn))
     end
 
+    if st.handed then
+        st.handed = nil
+        Try("Trazer", function() pawn:K2_SetActorLocation(SpawnPoint(hostPawn, st.attempts), false, {}, true) end)
+    end
     PrepareForNetwork(pawn)
     Try("Possess", function() pc:Possess(pawn) end)
     if Same(PawnOf(pc), pawn) then
@@ -248,7 +335,18 @@ local function CheckRemote(pc, hostPawn)
 
     local pawn = PawnOf(pc)
 
-    if IsPlayerCharacter(pawn) then
+    -- o jogo pode soltar o corpo antes da nossa checagem: olha tambem o ultimo personagem
+    local body = Valid(pawn) and pawn or st.ready
+    if not st.deadAt and IsPlayerCharacter(body) and IsDead(body) then
+        st.deadAt, st.attempts, st.had, st.gaveUp = now, 0, true, nil
+        Log(Name(pc) .. " morreu; volta ao seu lado em " .. Config.RespawnDelay .. " s")
+    end
+
+    if IsPlayerCharacter(pawn) and IsDead(pawn) then
+        if Same(st.spawned, pawn) then st.spawned = nil end   -- nunca reaproveita o corpo
+        if now - st.deadAt < Config.RespawnDelay then return end
+    elseif IsPlayerCharacter(pawn) then
+        st.deadAt = nil
         if not Same(st.ready, pawn) then
             st.ready, st.had, st.attempts, st.acks, st.acked = pawn, true, 0, 0, false
             st.readyAt = now
@@ -280,12 +378,15 @@ local function CheckRemote(pc, hostPawn)
             end
         end)
         return
-    end
-
     -- Ja teve personagem e agora controla outra coisa (veiculo, por exemplo): nao mexe.
-    if st.had and Valid(pawn) then st.lost = nil; return end
-
-    if st.had then
+    elseif st.had and Valid(pawn) and not st.deadAt then
+        st.lost = nil
+        return
+    elseif st.deadAt then
+        if Valid(st.spawned) and IsDead(st.spawned) then st.spawned = nil end
+        if now - st.deadAt < Config.RespawnDelay then return end
+    elseif st.had then
+        if Valid(st.spawned) and IsDead(st.spawned) then st.spawned = nil end
         st.lost = st.lost or now
         if now - st.lost < Config.DeathGrace then return end
     elseif now - st.seen < Config.JoinGrace then
@@ -299,16 +400,67 @@ local function CheckRemote(pc, hostPawn)
         end
         return
     end
-    if now - st.lastAttempt < Config.RetryEvery then return end
+    if st.attempts > 0 and now - st.lastAttempt < Config.RetryEvery then return end
     GiveCharacter(pc, st, hostPawn)
+end
+
+-- Quem deve receber um personagem que o jogo criou e entregou ao host por engano?
+local function WhoDied(remote)
+    for _, pc in ipairs(remote) do
+        local st, pawn = Players[Addr(pc)], PawnOf(pc)
+        if st and (st.deadAt or st.lost or (Valid(pawn) and IsPlayerCharacter(pawn) and IsDead(pawn))) then
+            return st, pc
+        end
+    end
+end
+
+-- O host nunca perde o proprio personagem vivo por causa da morte de outro.
+local function KeepHostBody(pc, remote)
+    local pawn, mine = PawnOf(pc), Me.char
+    local alive = Valid(mine) and not IsDead(mine)
+    if #remote == 0 or not alive or Same(pawn, mine) then
+        Me.missing = nil
+        if IsPlayerCharacter(pawn) then Me.char = pawn end
+        return
+    end
+    if IsPlayerCharacter(pawn) then
+        Log("O jogo te passou para outro personagem (" .. Name(pawn) .. "); devolvendo o seu " .. Name(mine))
+        pc:Possess(mine)
+        if not Same(PawnOf(pc), mine) then
+            Log("FALHOU: nao consegui devolver o personagem do host")
+            Me.char = pawn
+            return
+        end
+        local st, owner = WhoDied(remote)
+        if not st and not Me.deaths and #remote == 1 then st, owner = Players[Addr(remote[1])], remote[1] end
+        if st then
+            st.spawned, st.handed, st.had = pawn, true, true
+            st.deadAt, st.attempts = -1000, 0
+            Log("Esse personagem era de " .. Name(owner) .. "; entregando")
+        elseif Me.deaths then
+            pawn:K2_DestroyActor()
+            Log("Personagem sobrando removido")
+        end
+        Release(pc, mine)
+    elseif not Valid(pawn) then
+        Me.missing = Me.missing or os.clock()
+        if os.clock() - Me.missing >= 1 then
+            Me.missing = nil
+            Log("O jogo te tirou do personagem com voce vivo; devolvendo")
+            pc:Possess(mine)
+            Release(pc, mine)
+        end
+    end
 end
 
 local waitingHost = false
 local function HostTick(localPC, remote)
+    Try("Mortes", function() WatchDeaths(localPC) end)
+    Try("Personagem do host", function() KeepHostBody(localPC, remote) end)
     if IsPlayerCharacter(PawnOf(localPC)) then Try("IA", AICensus) end
     for _, st in pairs(Players) do st.alive = false end
     if #remote > 0 then
-        local hostPawn = PawnOf(localPC)
+        local hostPawn = PawnOf(localPC) or Me.char   -- host morto tambem serve de referencia
         if IsPlayerCharacter(hostPawn) then
             waitingHost = false
             for _, pc in ipairs(remote) do
@@ -386,41 +538,33 @@ local function MapReady(pc)
     return true
 end
 
-local function HideMenus()
-    for _, w in ipairs(FindAllOf("UserWidget") or {}) do
-        if Valid(w) then
-            local name = w:GetClass():GetFullName()
-            if (name:find("MainMenu", 1, true) or name:find("LoadingScreen", 1, true)) and w:IsInViewport() then
-                w:RemoveFromParent()
-                Log("Tela fechada: " .. (name:match("([^%.]+)$") or name))
-            end
-        end
-    end
-end
-
 local function PrepareClient(pc, pawn)
     Log("Personagem chegou: " .. Name(pawn))
-    Try("Menus", HideMenus)
+    Try("Telas", function() CloseScreens("MainMenu", "LoadingScreen", "RespawnScreen", "ScreenPermadeath") end)
     Try("ResetIgnoreInputFlags", function() pc:ResetIgnoreInputFlags() end)
     Try("EnableInput", function() pawn:EnableInput(pc) end)
     Try("InputMapping", EnsureInputMapping)
-    Try("InputMode", function()
-        local lib = StaticFindObject("/Script/UMG.Default__WidgetBlueprintLibrary")
-        lib:SetInputMode_GameOnly(pc, false)
-        pc.bShowMouseCursor = false
-    end)
+    Try("InputMode", function() GameInput(pc) end)
     Try("Movimento", function() FixClientMovement(pawn) end)
-    Try("Camera", function()
-        if not Same(pc:GetViewTarget(), pawn) then
-            pc:SetViewTargetWithBlend(pawn, 0, 0, 0, false)
-            Log("Camera presa ao personagem")
-        end
-    end)
+    Try("Camera", function() Look(pc, pawn) end)
 end
 
 local function ClientTick(pc)
     Client.pc = pc
+    Try("Mortes", function() WatchDeaths(pc) end)
     local now, pawn = os.clock(), PawnOf(pc)
+    if IsPlayerCharacter(pawn) then
+        Me.char, Me.missing = pawn, nil
+        if IsDead(pawn) then return end   -- o host manda um personagem novo
+    elseif not Valid(pawn) and Valid(Me.char) and not IsDead(Me.char) and Me.deaths then
+        Me.missing = Me.missing or now
+        if now - Me.missing >= 2 then
+            Me.missing = nil
+            Log("O jogo te tirou do personagem com voce vivo; religando")
+            pc:ClientRestart(Me.char)
+        end
+        return
+    end
     if not IsPlayerCharacter(pawn) then
         if not Client.lastWait or now - Client.lastWait > 10 then
             Client.lastWait = now
@@ -553,7 +697,7 @@ local function Tick()
     if not pc then return end
     local role = Role(pc)
     if role ~= lastRole then
-        lastRole, Players, Client = role, {}, { restarts = 0 }
+        lastRole, Players, Client, Me = role, {}, { restarts = 0 }, { dead = {} }
         Log("Papel neste PC: " .. tostring(role))
         ProbeReset()
         Census.count, Census.last = 0, nil
@@ -584,6 +728,9 @@ local function Retry()
         st.lost = st.lost and -1000 or nil
     end
     Client = { restarts = 0 }
+    local pc = Controllers()
+    local pawn = pc and PawnOf(pc)
+    if lastRole ~= "solo" and IsPlayerCharacter(pawn) and not IsDead(pawn) then Release(pc, pawn) end
     Tick()
     Info()
 end
