@@ -1,4 +1,4 @@
--- MPFix v6.4 - SurrounDead (UE 5.6)
+-- MPFix v6.5 - SurrounDead (UE 5.6)
 -- Baseado no SurrounDead-MP-Fix de Seebrasse345 (MIT).
 -- O MESMO arquivo serve para o host e para quem entra: o papel e detectado sozinho.
 --
@@ -6,7 +6,7 @@
 -- jogo (o nome exposto e K2_GetPawn). O mod nunca via o personagem que criava e
 -- fazia outro a cada 9 segundos.
 
-local VERSION = "6.4"
+local VERSION = "6.5"
 
 local Config = {
     LoopMs = 1000,          -- intervalo da checagem
@@ -245,43 +245,113 @@ local function Fallen(mesh)
     return ok and v == true
 end
 
+local function Ask(o, fn, field)
+    local out = {}
+    local ok = pcall(function() o[fn](o, out) end)
+    return ok and tostring(out[field]) or "?"
+end
+
+-- Altura da cabeca acima do centro do corpo: em pe passa de 50; caido fica perto de zero.
+local function HeadHeight(z)
+    local ok, h = pcall(function()
+        local head = z.Mesh:GetSocketLocation(FName("head")).Z
+        if math.abs(head - z.Mesh:K2_GetComponentLocation().Z) < 3 then return nil end   -- osso com outro nome
+        return head - z:K2_GetActorLocation().Z
+    end)
+    return ok and type(h) == "number" and h or nil
+end
+
+local function Body(z)
+    local text = "?"
+    pcall(function()
+        local h = HeadHeight(z)
+        text = string.format("morto=%s saqueado=%s interage=%s/%s cabeca=%s fisica=%s corpo=%s/%s capsula=%s", tostring(z["IsDead?"]),
+            tostring(z["Looted?"]), Ask(z, "JigCanInteract", "Result"), Ask(z, "AI Can Interact?", "Can Interact"),
+            h and string.format("%.0f", h) or "?", tostring(Fallen(z.Mesh)), tostring(z.Mesh:GetCollisionEnabled()),
+            z.Mesh:GetCollisionProfileName():ToString(), tostring(z.CapsuleComponent:GetCollisionEnabled()))
+    end)
+    return text
+end
+
 local function KillHere(zombie)
     local key = Addr(zombie)
     if Dead.seen[key] then return end
     Dead.seen[key] = true
-    local before = tostring(zombie["IsDead?"]) .. "/" .. tostring(Fallen(zombie.Mesh))
-    local ok, err = pcall(function() zombie:Death(nil, false) end)
+    local d = { a = zombie, key = key, at = os.clock(), step = 0, how = "" }
+    -- o aviso de morte chega antes; com ele ligado a funcao do jogo nao faz nada
+    zombie["IsDead?"] = false
+    if not pcall(function() zombie:Death(nil, false) end) then d.how = d.how .. " morte-falhou" end
     zombie["IsDead?"] = true
-    Dead.list[#Dead.list + 1] = { a = zombie, at = os.clock(), before = before, err = not ok and tostring(err):sub(-90) or nil }
+    if not pcall(function() zombie.Mesh:GetAnimInstance():DeathState(true) end) then d.how = d.how .. " animacao-falhou" end
+    pcall(function() zombie.CharacterMovement:DisableMovement() end)
+    Dead.list[#Dead.list + 1] = d
+end
+
+-- A mira precisa encostar no corpo para o jogo oferecer o saque.
+local function LetAim(z)
+    z.CapsuleComponent:SetCollisionEnabled(1)                    -- so consulta: nao segura ninguem
+    z.CapsuleComponent:SetCollisionResponseToChannel(2, 0)       -- pessoas atravessam
+    z.CapsuleComponent:SetCollisionResponseToChannel(3, 2)       -- a mira para nele
+    z.Mesh:SetCollisionResponseToChannel(3, 2)
+end
+
+local function Standing(z)
+    local h = HeadHeight(z)
+    return not Fallen(z.Mesh) and (not h or h > 35)
 end
 
 local function WatchBodies()
     if #Dead.list == 0 then return end
     local keep, now = {}, os.clock()
     for _, d in ipairs(Dead.list) do
-        local alive = Valid(d.a)
-        if alive and not d.checked and now - d.at >= 0.4 then
-            d.checked = true
-            if not Fallen(d.a.Mesh) then
-                d.forced = true
-                d.a.CapsuleComponent:SetCollisionEnabled(0)
+        local alive, age = Valid(d.a), now - d.at
+        if alive and d.step == 0 and age >= 0.5 then
+            d.step = 1
+            if Standing(d.a) then
+                d.how = d.how .. " fisica"
                 d.a.Mesh:SetCollisionProfileName(FName("Ragdoll"), true)
                 d.a.Mesh:SetCollisionEnabled(3)
                 d.a.Mesh:SetAllBodiesSimulatePhysics(true)
                 d.a.Mesh:SetSimulatePhysics(true)
+            else
+                d.how = d.how .. " jogo"
+            end
+            Try("Mira no corpo", function() LetAim(d.a) end)
+        elseif alive and d.step == 1 and age >= 1.2 then
+            d.step = 2
+            if Standing(d.a) then                                -- ultimo recurso: deita o corpo
+                d.how = d.how .. " deitado"
+                d.a.Mesh.bPauseAnims = true
+                d.a.Mesh:K2_AddLocalRotation({ Pitch = 0, Yaw = 0, Roll = 90 }, false, {}, true)
+                d.a.Mesh:K2_AddRelativeLocation({ X = 0, Y = 0, Z = 12 }, false, {}, true)
             end
         end
-        if alive and now - d.at < 2 then
+        if alive and age < 2.5 then
             keep[#keep + 1] = d
         elseif Dead.lines < 8 then
             Dead.lines = Dead.lines + 1
-            local loot, can = {}, "?"
-            if alive then pcall(function() d.a:JigCanInteract(loot); can = tostring(loot.Result) end) end
-            Log(string.format("Zumbi morto neste PC: antes=%s caido=%s forcado=%s saque=%s existe=%s%s", d.before,
-                alive and tostring(Fallen(d.a.Mesh)) or "?", tostring(d.forced == true), can, tostring(alive), d.err and " | " .. d.err or ""))
+            Log("Zumbi morto neste PC (" .. (alive and "caiu por:" .. d.how or "sumiu") .. "): " .. (alive and Body(d.a) or "-"))
         end
     end
     Dead.list = keep
+end
+
+-- Host: anota como fica um zumbi morto de verdade, para comparar com o PC do amigo.
+local Model = { lines = 0, seen = {} }
+local function NoteBody(z, key, hp)
+    if hp > 0 or Model.lines >= 4 then return end
+    local at = Model.seen[key]
+    if not at then Model.seen[key] = os.clock()
+    elseif at > 0 and os.clock() - at > 3 then
+        Model.seen[key], Model.lines = -1, Model.lines + 1
+        Log("Zumbi morto no host: " .. Body(z))
+    end
+end
+
+local function DeadHere(self)
+    if lastRole ~= "cliente" then return false end
+    local z = self:get()
+    return Valid(z) and z["IsDead?"] == true and z["Looted?"] ~= true
 end
 
 local function ShowZombieLife(hp, max)
@@ -343,6 +413,15 @@ local function HookFight(role)
         local key = Addr(self:get())
         if Aim.zombie ~= key then Aim.zombie, Aim.shown = key, nil end
         Aim.at = os.clock()
+    end)
+    HookGame("/Game/AI/Zombies/BP_MasterZombie.BP_MasterZombie_C:JigCanInteract", "saque", function(self, result)
+        if DeadHere(self) then
+            result:set(true)
+            if not Dead.told then Dead.told = true; Log("Saque liberado no corpo que esta na mira") end
+        end
+    end)
+    HookGame("/Game/AI/Zombies/BP_MasterZombie.BP_MasterZombie_C:AI Can Interact?", "saque 2", function(self, result)
+        if DeadHere(self) then result:set(true) end
     end)
     HookGame(JIG .. "GetDurability", "durabilidade", function(_, _, durability)
         if lastRole ~= "cliente" then return end
@@ -549,6 +628,7 @@ local function ShareZombies(remote)
         local dmg = Valid(a) and Obj(a, "DamageComponent")
         if dmg then
             local e = { a = a, key = Addr(a), hp = math.floor(dmg.CurrentHealth + 0.5), max = math.floor(dmg.MaxHealth + 0.5) }
+            NoteBody(a, e.key, e.hp)
             if Herd.hp[e.key] ~= e.hp and #out < 12 then add(e)
             else seen[e.key] = Herd.hp[e.key]; rest[#rest + 1] = e end
         end

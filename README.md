@@ -1,8 +1,8 @@
-# SurrounDead MP Fix v6.4
+# SurrounDead MP Fix v6.5
 
 Correção não oficial para jogar SurrounDead com amigos. Todo mundo instala **o mesmo pacote**: o mod descobre sozinho se o PC está hospedando ou entrando.
 
-> O jogo ainda não tem co-op oficial. Inventário, zumbis, veículos, morte e save podem falhar para quem entra. **Faça cópia do save antes.** A v6.1 foi confirmada em partida real (corrida, golpe e barra do zumbi); a v6.4 ainda precisa ser confirmada.
+> O jogo ainda não tem co-op oficial. Inventário, zumbis, veículos, morte e save podem falhar para quem entra. **Faça cópia do save antes.** A v6.1 foi confirmada em partida real (corrida, golpe e barra do zumbi); a v6.5 ainda precisa ser confirmada.
 
 ## Instalar e atualizar (um arquivo só)
 
@@ -58,6 +58,12 @@ Junte o `UE4SS.log` do **host** e o de **quem entrou**, antes de reabrir o jogo.
 **`Fatal Error: PS scan timed out`:** o `UE4SS.dll` é de uma versão antiga. O certo tem cerca de 20 MB (v4.0.0). Feche o jogo e instale este pacote de novo.
 
 **Janela do UE4SS toda branca:** em `UE4SS-settings.ini`, deixe `GraphicsAPI = dx11` e reabra o jogo.
+
+## v6.5 (em teste: corpo do zumbi e saque, segunda tentativa)
+
+- No jogo real, a v6.4 não derrubou o corpo: o aviso de morte chegava antes e a função do jogo não fazia nada. Agora o mod roda a morte completa e a animação; se não cair, tenta a física; se ainda ficar em pé, deita o corpo.
+- O corpo passa a ser reconhecido pela mira e o saque é liberado para quem entra, até alguém saquear.
+- O log compara um zumbi morto no host com o mesmo no PC do amigo.
 
 ## v6.4 (em teste: morrer e renascer)
 
