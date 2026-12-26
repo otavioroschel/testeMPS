@@ -1,4 +1,4 @@
--- MPFix v6.5 - SurrounDead (UE 5.6)
+-- MPFix v6.6 - SurrounDead (UE 5.6)
 -- Baseado no SurrounDead-MP-Fix de Seebrasse345 (MIT).
 -- O MESMO arquivo serve para o host e para quem entra: o papel e detectado sozinho.
 --
@@ -6,7 +6,7 @@
 -- jogo (o nome exposto e K2_GetPawn). O mod nunca via o personagem que criava e
 -- fazia outro a cada 9 segundos.
 
-local VERSION = "6.5"
+local VERSION = "6.6"
 
 local Config = {
     LoopMs = 1000,          -- intervalo da checagem
@@ -1238,7 +1238,11 @@ end
 -- Devolve o corpo sem empilhar uma segunda barra de vida na tela.
 local function TakeBack(pc, mine)
     local old = Obj(mine, "InGameUI")
+    -- ao assumir um corpo, o motor vira a mira para a frente dele: guarda e devolve
+    local aim
+    pcall(function() local r = pc:GetControlRotation(); aim = { Pitch = r.Pitch, Yaw = r.Yaw, Roll = r.Roll } end)
     pc:Possess(mine)
+    if aim then pcall(function() pc:SetControlRotation(aim) end) end
     local new = Obj(mine, "InGameUI")
     if old and new and not Same(old, new) and old:IsInViewport() then old:RemoveFromParent() end
 end
