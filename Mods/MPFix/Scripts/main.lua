@@ -1,4 +1,4 @@
--- MPFix v5.6 - SurrounDead (UE 5.6)
+-- MPFix v5.7 - SurrounDead (UE 5.6)
 -- Baseado no SurrounDead-MP-Fix de Seebrasse345 (MIT).
 -- O MESMO arquivo serve para o host e para quem entra: o papel e detectado sozinho.
 --
@@ -6,7 +6,7 @@
 -- jogo (o nome exposto e K2_GetPawn). O mod nunca via o personagem que criava e
 -- fazia outro a cada 9 segundos.
 
-local VERSION = "5.6"
+local VERSION = "5.7"
 
 local Config = {
     LoopMs = 1000,          -- intervalo da checagem
@@ -72,19 +72,39 @@ local function IsPlayerCharacter(pawn)
     return ok and tostring(n):find(PLAYER_CLASS, 1, true) ~= nil
 end
 
-local function KSL() return StaticFindObject("/Script/Engine.Default__KismetSystemLibrary") end
+-- FindAllOf varre TODOS os objetos do jogo e pode engolir um quadro. Por isso nunca
+-- entra na checagem de cada segundo: so em momentos raros (chegada, morte, F6).
+local Cache = {}
+local function Static(path)
+    if not Valid(Cache[path]) then Cache[path] = StaticFindObject(path) end
+    return Cache[path]
+end
+local function KSL() return Static("/Script/Engine.Default__KismetSystemLibrary") end
+local function GS() return Static("/Script/Engine.Default__GameplayStatics") end
+local function Context()
+    if not Valid(Cache.game) then Cache.game = FindFirstOf("GameInstance") end
+    return Cache.game
+end
 
 local function Controllers()
     local localPC, remote = nil, {}
-    for _, pc in ipairs(FindAllOf("PlayerController") or {}) do
-        if Valid(pc) then
-            local ok, isLocal = pcall(function() return pc:IsLocalController() end)
-            if ok and isLocal then
-                localPC = localPC or pc
-            elseif ok then
-                remote[#remote + 1] = pc
-            end
+    local function Add(pc)
+        if not Valid(pc) then return end
+        local ok, isLocal = pcall(function() return pc:IsLocalController() end)
+        if ok and isLocal then
+            localPC = localPC or pc
+        elseif ok then
+            remote[#remote + 1] = pc
         end
+    end
+    local ok = pcall(function()
+        for i = 0, GS():GetNumPlayerControllers(Context()) - 1 do Add(GS():GetPlayerController(Context(), i)) end
+    end)
+    if not localPC and (not Cache.slow or os.clock() - Cache.slow > 5) then     -- plano B, raro
+        Cache.slow = os.clock()
+        remote = {}
+        for _, pc in ipairs(FindAllOf("PlayerController") or {}) do Add(pc) end
+        if localPC and not ok then Log("AVISO: usando a busca lenta de jogadores") end
     end
     return localPC, remote
 end
@@ -137,10 +157,7 @@ end
 
 -- Conta zumbis e animais e quantos estao andando. Sem NavMesh (mapa de caminhos)
 -- eles nascem mas ficam parados: acontece ao abrir o LongdownValley direto.
-local Census = { count = 0 }
 local function AICensus()
-    if Census.count >= 8 or (Census.last and os.clock() - Census.last < 30) then return end
-    Census.last, Census.count = os.clock(), Census.count + 1
     local total, moving, off = 0, 0, 0
     for _, class in ipairs({ "BP_MasterZombie_C", "BP_AnimalDeer_C", "BP_AnimalRabbit_C", "BP_AnimalBear_C" }) do
         for _, ai in ipairs(FindAllOf(class) or {}) do
@@ -214,22 +231,30 @@ end
 -- Outro jogador morreu? Entao confere os meus controles por alguns segundos.
 local function WatchDeaths(pc)
     local now, pawn = os.clock(), PawnOf(pc)
-    for _, c in ipairs(FindAllOf("BP_PlayerCharacter_C") or {}) do
-        if Valid(c) then
-            local key = Addr(c)
-            if not IsDead(c) then
-                Me.dead[key] = nil
-            elseif not Me.dead[key] then
-                Me.dead[key] = true
-                Me.deaths = (Me.deaths or 0) + 1
-                if not Same(c, pawn) and not Same(c, Me.char) then
-                    Log("Outro jogador morreu: " .. Name(c))
-                    Me.otherDied = now
-                    Me.checks = { now + 1, now + 4, now + 8 }
-                end
+    Me.bodies = Me.bodies or {}
+    local state = GS():GetGameState(Context())
+    if not Valid(state) then return end
+    state.PlayerArray:ForEach(function(_, item)
+        local ps = item:get()
+        if not Valid(ps) then return end
+        local id, current = Addr(ps), Obj(ps, "PawnPrivate")
+        -- guarda o ultimo corpo: o jogo solta ele logo que a pessoa morre
+        if IsPlayerCharacter(current) then Me.bodies[id] = current end
+        local c = Me.bodies[id]
+        if not Valid(c) then return end
+        local key = Addr(c)
+        if not IsDead(c) then
+            Me.dead[key] = nil
+        elseif not Me.dead[key] then
+            Me.dead[key] = true
+            Me.deaths = (Me.deaths or 0) + 1
+            if not Same(c, pawn) and not Same(c, Me.char) then
+                Log("Outro jogador morreu: " .. Name(c))
+                Me.otherDied = now
+                Me.checks = { now + 1, now + 4, now + 8 }
             end
         end
-    end
+    end)
     if Me.checks and Me.checks[1] and now >= Me.checks[1]
         and IsPlayerCharacter(pawn) and not IsDead(pawn) then
         table.remove(Me.checks, 1)
@@ -484,7 +509,6 @@ local waitingHost = false
 local function HostTick(localPC, remote)
     Try("Personagem do host", function() KeepHostBody(localPC, remote) end)
     Try("Mortes", function() WatchDeaths(localPC) end)
-    if IsPlayerCharacter(PawnOf(localPC)) then Try("IA", AICensus) end
     for _, st in pairs(Players) do st.alive = false end
     if #remote > 0 then
         local hostPawn = PawnOf(localPC) or Me.char   -- host morto tambem serve de referencia
@@ -645,13 +669,13 @@ local function ClientTick(pc)
 end
 
 ------------------------------------------------------------------ TRAVADINHAS
--- So em quem entra. Mede, quadro a quadro, se o boneco andou o que a velocidade
--- manda, e compara o jogo com e sem a juncao de passos de rede do motor
--- (p.NetEnableMoveCombining). No fim fica com o que travou menos.
+-- So em quem entra. O motor junta passos para economizar rede, voltando o boneco um
+-- passo atras e refazendo; perto de 60 FPS isso acontece de forma irregular. Aqui a
+-- juncao comeca desligada. O F6 mede os dois jeitos e fica com o que travou menos.
 local lastRole = nil
 local function lastRoleIsClient() return lastRole == "cliente" end
 local COMBINE = "p.NetEnableMoveCombining"
-local Probe = { order = { 1, 0, 1, 0 }, need = 10, maxLines = 25 }
+local Probe = { order = { 0, 1, 0, 1 }, need = 10, maxLines = 25 }
 
 local function SetCombining(pc, value)
     KSL():ExecuteConsoleCommand(pc, COMBINE .. " " .. value, pc)
@@ -659,7 +683,7 @@ local function SetCombining(pc, value)
 end
 
 local function ProbeReset()
-    Probe.phase, Probe.lines, Probe.last, Probe.done = 0, 0, nil, false
+    Probe.phase, Probe.lines, Probe.last, Probe.done = 0, 0, nil, true
     Probe.sum = { [0] = { t = 0, bad = 0 }, [1] = { t = 0, bad = 0 } }
 end
 ProbeReset()
@@ -675,15 +699,14 @@ local function ProbeNext(pc)
     Probe.done = true
     local on, off = Probe.sum[1], Probe.sum[0]
     local a, b = on.bad / on.t, off.bad / off.t
-    local keep = (b < a * 0.6) and 0 or 1
+    local keep = (a < b * 0.6) and 1 or 0
     SetCombining(pc, keep)
     Log(string.format("RESULTADO: com juncao %.2f travadas/s | sem juncao %.2f travadas/s | ficou %s",
-        a, b, keep == 0 and "SEM juncao" or "COM juncao (padrao)"))
+        a, b, keep == 0 and "SEM juncao (padrao do mod)" or "COM juncao"))
 end
 
 local function ProbeFrame()
     if Probe.done or lastRoleIsClient() ~= true or not Client.done then return end
-    if os.clock() - (Client.arrived or 0) < Config.MoveWatch then return end
     local pc = Client.pc
     local pawn = Valid(pc) and PawnOf(pc) or nil
     if not IsPlayerCharacter(pawn) then Probe.last = nil; return end
@@ -691,7 +714,7 @@ local function ProbeFrame()
 
     local move = Obj(pawn, "CharacterMovement")
     if not move then return end
-    local dt = StaticFindObject("/Script/Engine.Default__GameplayStatics"):GetWorldDeltaSeconds(pawn)
+    local dt = GS():GetWorldDeltaSeconds(pawn)
     local loc, vel = pawn:K2_GetActorLocation(), pawn:GetVelocity()
     local now = { x = loc.X, y = loc.Y, z = loc.Z, vx = vel.X, vy = vel.Y,
         mode = move.MovementMode, max = move.MaxWalkSpeed }
@@ -727,13 +750,41 @@ local function Tick()
         lastRole, Players, Client, Me = role, {}, { restarts = 0 }, { dead = {} }
         Log("Papel neste PC: " .. tostring(role))
         ProbeReset()
-        Census.count, Census.last = 0, nil
     end
     if role == "host" then HostTick(pc, remote)
-    elseif role == "cliente" then ClientTick(pc) end
+    elseif role == "cliente" then
+        ClientTick(pc)
+        if Client.done and not Client.smooth then
+            Client.smooth = true
+            Try("Juncao", function() Log("Juncao de passos desligada (motor respondeu " .. tostring(SetCombining(pc, 0)) .. ")") end)
+        end
+    end
 end
 
-local function SafeTick() Try("Tick", Tick) end
+-- Cronometra o proprio mod: se ele pesar, aparece no log.
+local Cost = { n = 0, sum = 0, max = 0, heavy = 0 }
+local function SafeTick()
+    local t = os.clock()
+    Try("Tick", Tick)
+    local ms = (os.clock() - t) * 1000
+    Cost.n, Cost.sum, Cost.max = Cost.n + 1, Cost.sum + ms, math.max(Cost.max, ms)
+    if ms > 8 and Cost.heavy < 10 then
+        Cost.heavy = Cost.heavy + 1
+        Log(string.format("Checagem pesada: %.0f ms", ms))
+    end
+    if Cost.n == 60 then
+        Log(string.format("Peso do mod no ultimo minuto: media %.1f ms, pior %.0f ms", Cost.sum / 60, Cost.max))
+        Cost.n, Cost.sum, Cost.max = 0, 0, 0
+        Cost.reports = (Cost.reports or 0) + 1
+        if Cost.reports == 1 then
+            t = os.clock()
+            FindAllOf("PlayerController")
+            Log(string.format("Comparacao: a busca antiga levava %.0f ms", (os.clock() - t) * 1000))
+        elseif Cost.reports >= 10 then
+            Cost.n = 61
+        end
+    end
+end
 
 local function Info()
     local pc, remote = Controllers()
@@ -760,6 +811,12 @@ local function Retry()
     if lastRole ~= "solo" and IsPlayerCharacter(pawn) and not IsDead(pawn) then Release(pc, pawn) end
     Tick()
     Info()
+    if lastRole == "host" then Try("IA", AICensus) end
+    if lastRole == "cliente" then
+        ProbeReset()
+        Probe.done = false
+        Log("Medindo as travadinhas: corra em linha reta por uns 45 segundos")
+    end
 end
 
 local function OnGameThread(label, fn)
