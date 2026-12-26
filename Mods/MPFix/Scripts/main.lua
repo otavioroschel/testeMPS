@@ -1,4 +1,4 @@
--- MPFix v5.9 - SurrounDead (UE 5.6)
+-- MPFix v6.0 - SurrounDead (UE 5.6)
 -- Baseado no SurrounDead-MP-Fix de Seebrasse345 (MIT).
 -- O MESMO arquivo serve para o host e para quem entra: o papel e detectado sozinho.
 --
@@ -6,7 +6,7 @@
 -- jogo (o nome exposto e K2_GetPawn). O mod nunca via o personagem que criava e
 -- fazia outro a cada 9 segundos.
 
-local VERSION = "5.9"
+local VERSION = "6.0"
 
 local Config = {
     LoopMs = 1000,          -- intervalo da checagem
@@ -188,7 +188,34 @@ end
 --   amigo -> host: ServerExecRPC (na versao final do jogo ela nao executa nada)
 --   host -> amigo: ClientMessage (so escreve texto no console)
 local MAIL_UP, MAIL_DOWN, ZOMBIE = "MPFIX|", "MPFIXZ|", "BP_MasterZombie_C"
-local Mail = { lines = 0 }
+local MAIL_SPEED, MAIL_VERSION = "MPFIXS|", "MPFIXV|"
+local Mail = { lines = 0, version = {} }
+
+-- O motor limita quantos bytes por segundo cada amigo recebe. Com muitos zumbis perto,
+-- isso atrasa posicoes e vira travadinha. Sobe o limite (so gasta o que precisar).
+local NET_RATE = 1000000
+local Tuned = {}
+local function TuneNet(pc)
+    local link = Obj(pc, "Player")
+    if not link or Tuned[Addr(link)] == link.CurrentNetSpeed then return end
+    local driver = Obj(pc:GetWorld(), "NetDriver")
+    local before = link.CurrentNetSpeed
+    if driver then
+        if not Tuned.told then
+            Tuned.told = true
+            Log(string.format("Rede do jogo: limite por amigo=%s/%s passos/s=%s limitado=%s", tostring(driver.MaxClientRate),
+                tostring(driver.MaxInternetClientRate), tostring(driver.NetServerMaxTickRate), tostring(driver.bClampListenServerTickRate)))
+        end
+        driver.MaxClientRate, driver.MaxInternetClientRate = NET_RATE, NET_RATE
+        local up = Obj(driver, "ServerConnection")
+        if up and up.CurrentNetSpeed < NET_RATE then up.CurrentNetSpeed = NET_RATE end
+    end
+    if before < NET_RATE then
+        link.CurrentNetSpeed = NET_RATE
+        Log("Limite de dados de " .. Name(pc) .. ": " .. tostring(before) .. " -> " .. NET_RATE)
+    end
+    Tuned[Addr(link)] = link.CurrentNetSpeed
+end
 
 -- Vida dos zumbis: o jogo so guarda no host. "x,y,z,vida,max;..."
 local function ApplyZombieLife(text)
@@ -226,7 +253,31 @@ local function HookMail(role)
         RegisterHook("/Script/Engine.PlayerController:ServerExecRPC", function(self, msg)
             pcall(function()
                 local text = msg:get():ToString()
-                if lastRole ~= "host" or Mail.lines >= 400 or text:sub(1, #MAIL_UP) ~= MAIL_UP then return end
+                if lastRole ~= "host" then return end
+                if text:sub(1, #MAIL_SPEED) == MAIL_SPEED then
+                    -- o host calcula o boneco do amigo com a MESMA velocidade do PC dele
+                    local speed = tonumber(text:sub(#MAIL_SPEED + 1))
+                    local pawn = PawnOf(self:get())
+                    local move = IsPlayerCharacter(pawn) and not IsDead(pawn) and Obj(pawn, "CharacterMovement")
+                    if move and speed and speed >= 0 and speed <= 1500 and math.abs(move.MaxWalkSpeed - speed) > 1 then
+                        if (Mail.speeds or 0) < 12 then
+                            Mail.speeds = (Mail.speeds or 0) + 1
+                            Log(string.format("Velocidade de %s igualada: %.0f -> %.0f", Name(pawn), move.MaxWalkSpeed, speed))
+                        end
+                        move.MaxWalkSpeed = speed + 0.0
+                    end
+                    return
+                elseif text:sub(1, #MAIL_VERSION) == MAIL_VERSION then
+                    local v = text:sub(#MAIL_VERSION + 1, #MAIL_VERSION + 8):gsub("[^%d%.]", "")
+                    local key = Addr(self:get())
+                    if Mail.version[key] ~= v then
+                        Mail.version[key] = v
+                        Log(Name(self:get()) .. " esta com o mod v" .. v
+                            .. (v == VERSION and " (igual ao host)" or " - DIFERENTE do host (v" .. VERSION .. "): rode o atualizar.bat"))
+                    end
+                    return
+                end
+                if Mail.lines >= 400 or text:sub(1, #MAIL_UP) ~= MAIL_UP then return end
                 Mail.lines = Mail.lines + 1
                 Log("[amigo " .. Name(self:get()):match("%d*$") .. "] " .. text:sub(#MAIL_UP + 1, 260):gsub("%c", " "))
             end)
@@ -245,7 +296,24 @@ local function HookMail(role)
     end
 end
 
+-- Amigo: avisa o host na hora em que a velocidade muda, e confirma a cada segundo.
+local function SendSpeed(pc)
+    if Outbox.sent >= 1000 then return end
+    local pawn = PawnOf(pc)
+    local move = IsPlayerCharacter(pawn) and Obj(pawn, "CharacterMovement")
+    if not move then return end
+    local now, speed = os.clock(), math.floor(move.MaxWalkSpeed + 0.5)
+    if speed ~= Mail.lastSpeed or now - (Mail.speedAt or 0) >= 1 then
+        Mail.lastSpeed, Mail.speedAt = speed, now
+        pc:ServerExecRPC(MAIL_SPEED .. speed)
+    end
+end
+
 local function SendMail(pc)
+    if not Mail.hello or os.clock() - Mail.hello > 20 then
+        Mail.hello = os.clock()
+        pcall(function() pc:ServerExecRPC(MAIL_VERSION .. VERSION) end)
+    end
     for _ = 1, 4 do
         if #Outbox == 0 or Outbox.sent >= 180 then return end
         Outbox.sent = Outbox.sent + 1
@@ -550,6 +618,11 @@ local function PrepareForNetwork(pawn)
     end)
     Try("Visivel", function() pawn:SetActorHiddenInGame(false) end)
     Try("Movimento", function() FixMovement(pawn) end)
+    Try("Prioridade", function()
+        pawn.NetPriority = 6.0                 -- jogadores na frente dos zumbis
+        pawn:SetNetUpdateFrequency(100.0)
+        pawn:SetMinNetUpdateFrequency(60.0)
+    end)
     Try("ForceNetUpdate", function() pawn:ForceNetUpdate() end)
 end
 
@@ -622,6 +695,7 @@ local function CheckRemote(pc, hostPawn)
         Log("Jogador entrou: " .. Name(pc))
     end
     st.alive = true
+    Try("Rede", function() TuneNet(pc) end)
 
     local pawn = PawnOf(pc)
 
@@ -650,6 +724,12 @@ local function CheckRemote(pc, hostPawn)
         end
         Try("Itens", function() ShareHeld(pawn) end)
         Try("Vida", function() WatchLife(pawn) end)
+        if st.acked and not st.versionOk and now - st.seen > 40 then
+            st.versionOk = true
+            if not Mail.version[key] then
+                Log("AVISO: " .. Name(pc) .. " nao respondeu a versao. O mod dele esta antigo ou em outra copia do jogo: rode o atualizar.bat")
+            end
+        end
         -- com a tela dele pronta, manda a vida e as roupas de todos
         if st.ackedAt and now - st.ackedAt >= 5 then
             st.ackedAt = nil
@@ -785,6 +865,10 @@ end
 
 -- Vigia leve, 20 vezes por segundo: so ve se o host ainda tem corpo.
 local function QuickGuard()
+    if lastRole == "cliente" then
+        if Me.pc and Valid(Me.pc) then SendSpeed(Me.pc) end
+        return
+    end
     if lastRole ~= "host" or not Me.pc or not Valid(Me.pc) or not next(Players) then return end
     if not Valid(PawnOf(Me.pc)) and Valid(Me.char) and not IsDead(Me.char) then
         local _, remote = Controllers()
@@ -1069,7 +1153,9 @@ local function Report(pc, pawn)
         pcall(function() a = i:get() end)
         if Valid(a) then names[#names + 1] = Name(a) end
     end
-    Log(string.format("Estado: vel %.0f max %s | correr=%s/%s folego=%s velCorrida=%s velAndar=%s | arma equipada=%s na mao=%s guarda=%s atacando=%s | itens: %s | tela=%s",
+    local ping = "?"
+    pcall(function() ping = string.format("%.0f", pc.PlayerState:GetPingInMilliseconds()) end)
+    Log(string.format("Estado: ping=" .. ping .. " vel %.0f max %s | correr=%s/%s folego=%s velCorrida=%s velAndar=%s | arma equipada=%s na mao=%s guarda=%s atacando=%s | itens: %s | tela=%s",
         math.sqrt(v.X ^ 2 + v.Y ^ 2), Flag(move, "MaxWalkSpeed"), Flag(st, "CurrentlySprinting"), Flag(pawn, "Sprinting?"),
         Flag(st, "CurrentStamina"), Flag(st, "SprintSpeed"), Flag(st, "WalkSpeed"), Flag(pawn, "MeleeWeaponEquipped?"),
         Flag(pawn, "HoldingMelee?"), Flag(pawn, "InMeleeStance?"), Flag(pawn, "Attacking?"),
@@ -1077,7 +1163,7 @@ local function Report(pc, pawn)
 end
 
 local function ClientTick(pc)
-    Client.pc = pc
+    Client.pc, Me.pc = pc, pc
     Try("Mortes", function() WatchDeaths(pc) end)
     local now, pawn = os.clock(), PawnOf(pc)
     if IsPlayerCharacter(pawn) then
@@ -1113,6 +1199,7 @@ local function ClientTick(pc)
     end
     if Client.done then
         Try("Corrida", function() FixSprint(pawn) end)
+        Try("Rede", function() TuneNet(pc) end)
         Try("Estado", function() Report(pc, pawn) end)
         if not Client.hudOk then Try("Barra de vida", function() EnsureHUD(pc, pawn) end) end
         -- Rede de seguranca: se o host ainda mandar como espectador, assume o controle aqui.
@@ -1163,6 +1250,7 @@ end
 
 local function ProbeReset()
     Probe.phase, Probe.lines, Probe.last, Probe.done = 0, 0, nil, true
+    Probe.frames, Probe.time, Probe.worst, Probe.slow = 0, 0, 0, 0
     Probe.sum = { [0] = { t = 0, bad = 0 }, [1] = { t = 0, bad = 0 } }
 end
 ProbeReset()
@@ -1182,6 +1270,8 @@ local function ProbeNext(pc)
     SetCombining(pc, keep)
     Log(string.format("RESULTADO: com juncao %.2f travadas/s | sem juncao %.2f travadas/s | ficou %s",
         a, b, keep == 0 and "SEM juncao (padrao do mod)" or "COM juncao"))
+    Log(string.format("QUADROS: media %.0f FPS, pior quadro %.0f ms, %d quadros lentos (mais de 33 ms) em %.0f s",
+        Probe.frames / math.max(Probe.time, 0.001), Probe.worst * 1000, Probe.slow, Probe.time))
 end
 
 local function ProbeFrame()
@@ -1200,6 +1290,11 @@ local function ProbeFrame()
     now.v = math.sqrt(now.vx ^ 2 + now.vy ^ 2)
     local old = Probe.last
     Probe.last = now
+    if old and dt > 0 and dt < 1 then
+        Probe.frames, Probe.time = Probe.frames + 1, Probe.time + dt
+        Probe.worst = math.max(Probe.worst, dt)
+        if dt > 0.033 then Probe.slow = Probe.slow + 1 end
+    end
     -- so conta correndo de verdade, dois quadros seguidos
     if not old or old.v < 200 or dt <= 0 or dt > 0.1 then return end
 
@@ -1212,8 +1307,9 @@ local function ProbeFrame()
         sum.bad = sum.bad + 1
         if Probe.lines < Probe.maxLines then
             Probe.lines = Probe.lines + 1
-            Log(string.format("travada: andou %.2fx do normal | dt=%.1fms vel %.0f->%.0f max %.0f->%.0f modo %s->%s dz=%.1f",
-                ratio, dt * 1000, old.v, now.v, old.max, now.max, tostring(old.mode), tostring(now.mode), now.z - old.z))
+            local push = move:GetCurrentAcceleration()
+            Log(string.format("travada: andou %.2fx do normal | empurrando=%s dt=%.1fms vel %.0f->%.0f max %.0f->%.0f modo %s->%s dz=%.1f",
+                ratio, (push.X ^ 2 + push.Y ^ 2 > 1) and "sim" or "nao", dt * 1000, old.v, now.v, old.max, now.max, tostring(old.mode), tostring(now.mode), now.z - old.z))
         end
     end
     if Probe.t >= Probe.need then ProbeNext(pc) end

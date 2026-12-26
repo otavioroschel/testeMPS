@@ -70,6 +70,7 @@ if exist "%DEST%\atualizar.bat" copy /Y "%DEST%\atualizar.bat" "%ORIGEM%" >nul 2
 echo [4/4] Colocando no jogo...
 call "%DEST%\instalar.bat" /auto "%PASTA%"
 if errorlevel 1 goto fim
+call :log
 echo.
 echo ==================================================
 echo    TUDO CERTO! Pode fechar esta janela e jogar.
@@ -122,4 +123,43 @@ goto baixar
 echo.
 echo  Se algo deu errado, mande um print desta janela para o Massita.
 cd /d "%USERPROFILE%"
+exit /b
+
+rem ---- manda o log da ultima partida DESTA copia para o repositorio privado (ramo log-NOMEDOPC) ----
+:log
+set "NLOG=0"
+set "LISTA=%TEMP%\mpfix_lista.txt"
+if exist "%LISTA%" del "%LISTA%"
+set "WL=SurrounDead\Binaries\Win64\UE4SS.log"
+if exist "%DEST%\pasta_escolhida.txt" for /f "usebackq delims=" %%L in ("%DEST%\pasta_escolhida.txt") do if exist "%%L\%WL%" call :umlog "%%L\%WL%"
+if "%NLOG%"=="0" exit /b
+echo.
+echo  Posso mandar o log da sua ultima partida para o GitHub privado do grupo?
+echo  Ele ajuda a corrigir os erros. Tem nomes de pastas deste PC e o IP do host.
+set "RESP="
+set /p "RESP=Enter = mandar, N = nao mandar: "
+if /I "%RESP%"=="N" exit /b
+cd /d "%DEST%"
+set "TREE="
+set "COMMIT="
+for /f "delims=" %%T in ('git -c safe.directory^=* mktree ^<"%LISTA%"') do set "TREE=%%T"
+if not defined TREE goto semlog
+for /f "delims=" %%C in ('git -c safe.directory^=* -c user.name^=%COMPUTERNAME% -c user.email^=mpfix@local commit-tree %TREE% -m "log"') do set "COMMIT=%%C"
+if not defined COMMIT goto semlog
+call %GIT% push --force origin %COMMIT%:refs/heads/log-%COMPUTERNAME% >>"%LOG%" 2>&1
+if errorlevel 1 goto semlog
+echo       LOG ENVIADO
+exit /b
+:semlog
+echo       Nao consegui mandar o log. Sem problema, a atualizacao continua.
+exit /b
+
+:umlog
+set "BLOB="
+cd /d "%DEST%"
+for /f "delims=" %%H in ('git -c safe.directory^=* hash-object -w --no-filters "%~1"') do set "BLOB=%%H"
+if not defined BLOB exit /b
+set /a NLOG+=1
+rem sem quebra de linha no fim: senao ela entra no nome do arquivo
+>"%LISTA%" <nul set /p "=100644 blob %BLOB%	log.txt"
 exit /b

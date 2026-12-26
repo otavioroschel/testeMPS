@@ -2,42 +2,50 @@
 setlocal
 rem Uso: instalar.bat            (pergunta tudo)
 rem      instalar.bat /auto DIR  (chamado pelo atualizar.bat; DIR = de onde ele foi aberto)
+rem So mexe na pasta do jogo que a pessoa escolher. Nunca procura outras copias.
 set "AUTO="
 if /I "%~1"=="/auto" set "AUTO=1"
 set "HERE=%~dp0"
 set "EXE=SurrounDead\Binaries\Win64\SurrounDead-Win64-Shipping.exe"
-set "SAVED=%HERE%pasta_do_jogo.txt"
+set "SAVED=%HERE%pasta_escolhida.txt"
 if not exist "%HERE%Mods\mods.txt" goto incomplete
 
 tasklist /FI "IMAGENAME eq SurrounDead-Win64-Shipping.exe" 2>nul | find /I "SurrounDead-Win64" >nul
 if not errorlevel 1 goto running
 
-rem ---- acha o jogo ----
+rem ---- a pessoa escolhe a pasta; a escolha fica guardada ----
 set "GAME="
 if exist "%SAVED%" for /f "usebackq delims=" %%L in ("%SAVED%") do set "GAME=%%L"
-if defined GAME if exist "%GAME%\%EXE%" goto found
-set "GAME="
-rem aberto de dentro da pasta do jogo?
-if exist "%~2SurrounDead-Win64-Shipping.exe" for %%P in ("%~2..\..\..") do set "GAME=%%~fP"
-if defined GAME goto found
-if exist "%~2%EXE%" for %%P in ("%~2.") do set "GAME=%%~fP"
-if defined GAME goto found
-for %%D in ("C:\Program Files (x86)\Steam" "C:\Program Files\Steam" "C:\SteamLibrary" "D:\SteamLibrary" "E:\SteamLibrary" "F:\SteamLibrary" "G:\SteamLibrary" "M:\SteamLibrary") do if exist "%%~D\steamapps\common\SurrounDead\%EXE%" set "GAME=%%~D\steamapps\common\SurrounDead"
-if defined GAME goto found
-echo       Procurando o jogo em Downloads, Area de Trabalho e Documentos...
-for %%B in (Downloads Desktop Documents OneDrive\Desktop) do for %%S in (. SurrounDead SurrounDead\SurrounDead) do if exist "%USERPROFILE%\%%B\%%S\%EXE%" for %%P in ("%USERPROFILE%\%%B\%%S") do set "GAME=%%~fP"
-if defined GAME goto found
+if defined GAME if not exist "%GAME%\%EXE%" set "GAME="
+if not defined GAME goto ask
+echo.
+echo  Pasta escolhida: "%GAME%"
+echo  Enter = atualizar essa pasta      T = escolher outra
+set "TROCA="
+set /p "TROCA=> "
+if /I not "%TROCA%"=="T" goto found
 :ask
 echo.
-echo       Nao achei o jogo sozinho.
-echo       Arraste para esta janela a pasta que tem o SurrounDead.exe e aperte Enter:
+echo  Escolha a pasta do SurrounDead em que voce quer jogar.
+echo  Abri uma janela para isso. Se ela nao aparecer, olhe atras desta.
 set "GAME="
+set "ESC=%TEMP%\mpfix_pasta.txt"
+if exist "%ESC%" del "%ESC%"
+powershell -NoProfile -STA -ExecutionPolicy Bypass -Command "Add-Type -AssemblyName System.Windows.Forms; $f = New-Object System.Windows.Forms.Form -Property @{TopMost=$true}; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = 'Escolha a pasta do SurrounDead em que voce quer jogar'; $d.ShowNewFolderButton = $false; if ($d.ShowDialog($f) -eq 'OK') { $d.SelectedPath }" >"%ESC%" 2>nul
+if exist "%ESC%" for /f "usebackq delims=" %%L in ("%ESC%") do set "GAME=%%L"
+if defined GAME goto confere
+echo.
+echo  Nenhuma pasta escolhida. Arraste a pasta do jogo para esta janela e aperte Enter.
+echo  Para desistir, aperte so Enter.
 set /p "GAME=> "
-if not defined GAME goto bad
+if not defined GAME goto desistiu
 set "GAME=%GAME:"=%"
-if exist "%GAME%\%EXE%" goto found
-if exist "%GAME%\SurrounDead\%EXE%" set "GAME=%GAME%\SurrounDead"
-if not exist "%GAME%\%EXE%" goto bad
+:confere
+rem vale a pasta do SurrounDead.exe, a de fora ou qualquer uma ate a Win64
+set "OK="
+for %%R in (. SurrounDead .. ..\.. ..\..\..) do if not defined OK if exist "%GAME%\%%R\%EXE%" for %%P in ("%GAME%\%%R") do set "OK=%%~fP"
+if not defined OK goto bad
+set "GAME=%OK%"
 
 :found
 set "WIN64=%GAME%\SurrounDead\Binaries\Win64"
@@ -78,14 +86,16 @@ if exist "%HERE%Mods\MPFix\versao.txt" for /f "usebackq" %%V in ("%HERE%Mods\MPF
 if exist "%WIN64%\Mods\MPFix\versao.txt" for /f "usebackq" %%V in ("%WIN64%\Mods\MPFix\versao.txt") do set "VJOGO=%%V"
 if not defined VJOGO goto fail
 if not "%VNOVA%"=="%VJOGO%" goto fail
->"%SAVED%" echo %GAME%
 echo       INSTALADO: versao %VJOGO%
+>"%SAVED%" echo %GAME%
 
 rem ---- IP do host ----
 set "ATUAL="
 if exist "%MENU%\join_ip.txt" for /f "usebackq delims=" %%L in ("%MENU%\join_ip.txt") do set "ATUAL=%%L"
 echo.
 echo  IP do host salvo: %ATUAL%
+echo %ATUAL%| find "127.0.0.1" >nul
+if not errorlevel 1 echo  *** ATENCAO: 127.0.0.1 e este proprio PC. Digite o IP de quem vai hospedar. ***
 echo  Aperte Enter para manter, ou digite o IP de quem vai hospedar.
 set "IP="
 set /p "IP=IP: "
@@ -116,9 +126,15 @@ exit /b 1
 
 :bad
 echo.
-echo  *** ESSA PASTA NAO TEM O JOGO *** Precisa ser a que tem o SurrounDead.exe.
-if defined AUTO goto ask
-pause
+echo  *** ESSA PASTA NAO TEM O JOGO ***
+echo  "%GAME%"
+echo  Precisa ser a que tem o SurrounDead.exe. Vamos tentar de novo.
+goto ask
+
+:desistiu
+echo.
+echo  *** NADA FOI MUDADO *** Nenhuma pasta foi escolhida.
+if not defined AUTO pause
 exit /b 1
 
 :fail

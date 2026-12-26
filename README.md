@@ -1,15 +1,15 @@
-# SurrounDead MP Fix v5.9
+# SurrounDead MP Fix v6.0
 
 Correção não oficial para jogar SurrounDead com amigos. Todo mundo instala **o mesmo pacote**: o mod descobre sozinho se o PC está hospedando ou entrando.
 
-> O jogo ainda não tem co-op oficial. Inventário, zumbis, veículos, morte e save podem falhar para quem entra. **Faça cópia do save antes.** A v5.9 passou em testes simulados, mas precisa ser confirmada em partida real.
+> O jogo ainda não tem co-op oficial. Inventário, zumbis, veículos, morte e save podem falhar para quem entra. **Faça cópia do save antes.** A v6.0 passou em testes simulados, mas precisa ser confirmada em partida real.
 
 ## Instalar e atualizar (um arquivo só)
 
 1. Na primeira vez, aceite o convite do repositório no GitHub.
-2. Feche o jogo e dê dois cliques em `atualizar.bat`. Ele pode ficar em qualquer lugar, como a Área de Trabalho.
+2. Feche o jogo e dê dois cliques em `atualizar.bat`. Ele pode ficar em qualquer lugar.
 3. Se abrir o GitHub, entre com a **sua** conta.
-4. Se ele não achar o jogo sozinho, arraste a pasta que tem o `SurrounDead.exe` para a janela.
+4. Na primeira vez, escolha a pasta do SurrounDead em que você quer jogar. Ele só mexe nessa pasta e lembra dela. Nas próximas, Enter mantém e **T** troca.
 5. No IP, aperte Enter para manter o atual ou digite o de quem vai hospedar.
 
 Use o mesmo arquivo sempre que sair versão nova. Ele instala o Git se faltar, baixa tudo de novo se algo estiver quebrado, confere a versão que chegou no jogo e termina com `TUDO CERTO`. A versão anterior fica em `MPFix_backup_ultimo`, na pasta do jogo.
@@ -58,6 +58,14 @@ Junte o `UE4SS.log` do **host** e o de **quem entrou**, antes de reabrir o jogo.
 **`Fatal Error: PS scan timed out`:** o `UE4SS.dll` é de uma versão antiga. O certo tem cerca de 20 MB (v4.0.0). Feche o jogo e instale este pacote de novo.
 
 **Janela do UE4SS toda branca:** em `UE4SS-settings.ini`, deixe `GraphicsAPI = dx11` e reabra o jogo.
+
+## v6.0 (em teste: sincronia)
+
+- O host calcula o boneco de cada amigo com a mesma velocidade do PC dele.
+- Sobe o limite de dados por jogador, e os jogadores têm prioridade sobre os zumbis na rede.
+- O log do host mostra a versão do mod de cada amigo e avisa se for diferente.
+- Quem entra mede as travadinhas sozinho e o resultado vai para o log do host.
+- `atualizar.bat`: no fim, pergunta se pode mandar o log da última partida para este repositório privado (ramo `log-NOMEDOPC`).
 
 ## v5.9 (em teste: vida do zumbi, corrida, arma, tela de morte)
 
