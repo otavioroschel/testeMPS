@@ -1,4 +1,4 @@
--- MPFix v5.8 - SurrounDead (UE 5.6)
+-- MPFix v5.9 - SurrounDead (UE 5.6)
 -- Baseado no SurrounDead-MP-Fix de Seebrasse345 (MIT).
 -- O MESMO arquivo serve para o host e para quem entra: o papel e detectado sozinho.
 --
@@ -6,7 +6,7 @@
 -- jogo (o nome exposto e K2_GetPawn). O mod nunca via o personagem que criava e
 -- fazia outro a cada 9 segundos.
 
-local VERSION = "5.8"
+local VERSION = "5.9"
 
 local Config = {
     LoopMs = 1000,          -- intervalo da checagem
@@ -26,7 +26,12 @@ local GAME_MAP = "LongdownValley"
 
 local lastRole = nil
 
-local function Log(msg) print("[MPFix] " .. tostring(msg) .. "\n") end
+-- Em quem entra, as mensagens do mod tambem vao para o log do host (so as do mod).
+local Outbox = { sent = 0 }
+local function Log(msg)
+    print("[MPFix] " .. tostring(msg) .. "\n")
+    if lastRole == "cliente" and #Outbox < 60 then Outbox[#Outbox + 1] = tostring(msg):sub(1, 220) end
+end
 
 local function Valid(o)
     if o == nil then return false end
@@ -178,6 +183,103 @@ local function AICensus()
         total, moving, off, nav))
 end
 
+------------------------------------------------------------------ RECADOS
+-- Dois avisos do proprio motor servem de correio entre host e amigos:
+--   amigo -> host: ServerExecRPC (na versao final do jogo ela nao executa nada)
+--   host -> amigo: ClientMessage (so escreve texto no console)
+local MAIL_UP, MAIL_DOWN, ZOMBIE = "MPFIX|", "MPFIXZ|", "BP_MasterZombie_C"
+local Mail = { lines = 0 }
+
+-- Vida dos zumbis: o jogo so guarda no host. "x,y,z,vida,max;..."
+local function ApplyZombieLife(text)
+    local pawn = PawnOf(Mail.pc)
+    local list, best, bestDist = FindAllOf(ZOMBIE) or {}, nil, 400 ^ 2
+    local here = Valid(pawn) and pawn:K2_GetActorLocation() or nil
+    for x, y, z, hp, max in text:gmatch("(-?%d+),(-?%d+),(-?%d+),(-?%d+),(-?%d+)") do
+        x, y, z, hp, max = tonumber(x), tonumber(y), tonumber(z), tonumber(hp), tonumber(max)
+        local zombie, near = nil, 250 ^ 2
+        for _, a in ipairs(list) do
+            if Valid(a) then
+                local l = a:K2_GetActorLocation()
+                local d = (l.X - x) ^ 2 + (l.Y - y) ^ 2 + (l.Z - z) ^ 2
+                if d < near then zombie, near = a, d end
+            end
+        end
+        local dmg = zombie and Obj(zombie, "DamageComponent")
+        if dmg then
+            dmg.CurrentHealth, dmg.MaxHealth = hp + 0.0, max + 0.0
+            local d = here and (here.X - x) ^ 2 + (here.Y - y) ^ 2 or bestDist
+            if d < bestDist then best, bestDist = { hp, max }, d end
+        end
+    end
+    local hud = best and Obj(Mail.pc, "MyHUD")
+    local bar = hud and Obj(hud, "EnemyHealthBarUI")
+    if bar then bar:UpdateHealth(best[1] + 0.0, best[2] + 0.0) end
+    if not Mail.zombies then Mail.zombies = true; Log("Recebendo a vida dos zumbis do host") end
+end
+
+local function HookMail(role)
+    if Mail.role == role then return end
+    Mail.role = role
+    if role == "host" and not Mail.up then
+        Mail.up = true
+        RegisterHook("/Script/Engine.PlayerController:ServerExecRPC", function(self, msg)
+            pcall(function()
+                local text = msg:get():ToString()
+                if lastRole ~= "host" or Mail.lines >= 400 or text:sub(1, #MAIL_UP) ~= MAIL_UP then return end
+                Mail.lines = Mail.lines + 1
+                Log("[amigo " .. Name(self:get()):match("%d*$") .. "] " .. text:sub(#MAIL_UP + 1, 260):gsub("%c", " "))
+            end)
+        end)
+    elseif role == "cliente" and not Mail.down then
+        Mail.down = true
+        RegisterHook("/Script/Engine.PlayerController:ClientMessage", function(self, msg)
+            local ok, err = pcall(function()
+                local text = msg:get():ToString()
+                if text:sub(1, #MAIL_DOWN) ~= MAIL_DOWN then return end
+                Mail.pc = self:get()
+                ApplyZombieLife(text:sub(#MAIL_DOWN + 1))
+            end)
+            if not ok and not Mail.failed then Mail.failed = true; Log("ERRO Vida dos zumbis: " .. tostring(err)) end
+        end)
+    end
+end
+
+local function SendMail(pc)
+    for _ = 1, 4 do
+        if #Outbox == 0 or Outbox.sent >= 180 then return end
+        Outbox.sent = Outbox.sent + 1
+        local ok, err = pcall(function() pc:ServerExecRPC(MAIL_UP .. table.remove(Outbox, 1)) end)
+        if not ok then
+            Outbox.sent = 1000                       -- desiste: nada de repetir erro a cada segundo
+            Log("AVISO: nao deu para mandar o relatorio ao host: " .. tostring(err))
+        end
+    end
+end
+
+-- Host, 4 vezes por segundo: manda so os zumbis cuja vida mudou.
+local Herd = { hp = {} }
+local function ShareZombies(remote)
+    local out, seen = {}, {}
+    for _, a in ipairs(FindAllOf(ZOMBIE) or {}) do
+        local dmg = Valid(a) and Obj(a, "DamageComponent")
+        if dmg then
+            local key, hp, max = Addr(a), math.floor(dmg.CurrentHealth + 0.5), math.floor(dmg.MaxHealth + 0.5)
+            seen[key] = hp
+            if Herd.hp[key] ~= hp and #out < 12 then
+                local l = a:K2_GetActorLocation()
+                out[#out + 1] = string.format("%d,%d,%d,%d,%d", math.floor(l.X), math.floor(l.Y), math.floor(l.Z), hp, max)
+            elseif Herd.hp[key] ~= hp then
+                seen[key] = Herd.hp[key]        -- nao coube: vai na proxima
+            end
+        end
+    end
+    Herd.hp = seen
+    if #out == 0 then return end
+    local text = MAIL_DOWN .. table.concat(out, ";")
+    for _, pc in ipairs(remote) do pc:ClientMessage(text, FName("Event"), 0.0) end
+end
+
 ------------------------------------------------------------------ MORTE
 -- O jogo foi feito para um jogador: quando ALGUEM morre ou renasce, ele mexe em
 -- GetPlayerController(0), que e sempre o jogador DESTE PC. Por isso quem esta vivo
@@ -229,19 +331,26 @@ local function Look(pc, pawn)
     end
 end
 
--- Devolve o controle a quem esta VIVO.
+-- Devolve o controle a quem esta VIVO. Leve de proposito: roda no meio da luta.
 local function Release(pc, pawn)
-    Try("Estado", function()
-        Log("Antes de soltar: " .. Name(pawn) .. " | " .. Movement(pawn) .. " | entrada ignorada="
-            .. tostring(pc:IsMoveInputIgnored()) .. " | camera=" .. Name(pc:GetViewTarget()))
-    end)
     Try("ResetIgnoreInputFlags", function() pc:ResetIgnoreInputFlags() end)
     Try("EnableInput", function() pawn:EnableInput(pc) end)
     Try("Movimento", function() FixMovement(pawn) end)
     Try("Camera", function() Look(pc, pawn) end)
-    Try("Tela de morte", function()
-        if CloseDeathScreens() then GameInput(pc) end
-    end)
+end
+
+-- Com o host morto, a morte ou volta de um amigo esconde o mouse dele. Mostra de novo.
+local function DeathMouse(pc)
+    for _, w in ipairs(FindAllOf("RespawnScreen_C") or {}) do
+        if Valid(w) and w:IsInViewport() then
+            if pc.bShowMouseCursor ~= true then
+                Log("Mouse estava escondido na tela de morte; mostrando")
+            end
+            pc.bShowMouseCursor = true
+            Static("/Script/UMG.Default__WidgetBlueprintLibrary"):SetInputMode_UIOnlyEx(pc, w, 0, false)
+            return true
+        end
+    end
 end
 
 -- Outro jogador morreu? Entao confere os meus controles por alguns segundos.
@@ -267,7 +376,7 @@ local function WatchDeaths(pc)
             if not Same(c, pawn) and not Same(c, Me.char) then
                 Log("Outro jogador morreu: " .. Name(c))
                 Me.otherDied = now
-                Me.checks = { now + 1, now + 4, now + 8 }
+                Me.checks = { now + 2 }
             end
         end
     end)
@@ -275,6 +384,7 @@ local function WatchDeaths(pc)
         and IsPlayerCharacter(pawn) and not IsDead(pawn) then
         table.remove(Me.checks, 1)
         Release(pc, pawn)
+        if CloseDeathScreens() then GameInput(pc) end
     end
 end
 
@@ -680,13 +790,127 @@ local function QuickGuard()
         local _, remote = Controllers()
         KeepHostBody(Me.pc, remote)
     end
+    if os.clock() - (Herd.at or 0) >= 0.25 then
+        Herd.at = os.clock()
+        local _, remote = Controllers()
+        if #remote > 0 then ShareZombies(remote) end
+    end
+end
+
+-- F6 com o host morto: volta no lugar onde caiu, sem depender da tela do jogo.
+local function HostRespawn(pc)
+    if not Me.loc or not Valid(Me.char) or not IsDead(Me.char) then return end
+    local new = pc:GetWorld():SpawnActor(Me.char:GetClass(), { X = Me.loc.X + 150, Y = Me.loc.Y, Z = Me.loc.Z + 60 },
+        { Pitch = 0, Yaw = 0, Roll = 0 })
+    if not Valid(new) then Log("Nao deu para renascer aqui; tente de novo"); return end
+    pc:Possess(new)
+    Me.char, Me.died = new, false
+    CloseDeathScreens()
+    GameInput(pc)
+    Release(pc, new)
+    Log("Host renasceu pelo F6")
+end
+
+-- As armas nascem so no PC do host. Marcando o modelo de cada uma como objeto de rede,
+-- ela ja chega ao amigo no momento em que ele equipa.
+local WEAPONS = {
+    "Firearms/BP_FirearmPickup.BP_FirearmPickup_C",
+    "Firearms/LMG/BP_M249Pickup.BP_M249Pickup_C",
+    "Firearms/LMG/BP_XM250Pickup.BP_XM250Pickup_C",
+    "Firearms/Marksman/BP_CR308Pickup.BP_CR308Pickup_C",
+    "Firearms/Marksman/BP_FNFalPickup.BP_FNFalPickup_C",
+    "Firearms/Marksman/BP_SVDPickup.BP_SVDPickup_C",
+    "Firearms/Named/BP_BattleReadyGlockPickup.BP_BattleReadyGlockPickup_C",
+    "Firearms/Named/BP_CerberusPickup.BP_CerberusPickup_C",
+    "Firearms/Named/BP_ColonelsRevengePickup.BP_ColonelsRevengePickup_C",
+    "Firearms/Named/BP_CrusherPickup.BP_CrusherPickup_C",
+    "Firearms/Named/BP_DeadeyePickup.BP_DeadeyePickup_C",
+    "Firearms/Named/BP_ExterminatorPickup.BP_ExterminatorPickup_C",
+    "Firearms/Named/BP_GuardianPickup.BP_GuardianPickup_C",
+    "Firearms/Named/BP_LechiePickup.BP_LechiePickup_C",
+    "Firearms/Named/BP_MarksmansLegacyPickup.BP_MarksmansLegacyPickup_C",
+    "Firearms/Named/BP_PhantasmPickup.BP_PhantasmPickup_C",
+    "Firearms/Named/BP_SurvivorPickup.BP_SurvivorPickup_C",
+    "Firearms/Named/BP_ValkyriePickup.BP_ValkyriePickup_C",
+    "Firearms/Rifles/BP_ACRPickup.BP_ACRPickup_C",
+    "Firearms/Rifles/BP_AK15Pickup.BP_AK15Pickup_C",
+    "Firearms/Rifles/BP_AK74Pickup.BP_AK74Pickup_C",
+    "Firearms/Rifles/BP_AR15Pickup.BP_AR15Pickup_C",
+    "Firearms/Rifles/BP_HK416Pickup.BP_HK416Pickup_C",
+    "Firearms/Rifles/BP_KS1Pickup.BP_KS1Pickup_C",
+    "Firearms/Rifles/BP_M4CQBPickup.BP_M4CQBPickup_C",
+    "Firearms/Rifles/BP_RadianMod1Pickup.BP_RadianMod1Pickup_C",
+    "Firearms/Rifles/BP_ScarHPickup.BP_ScarHPickup_C",
+    "Firearms/Rifles/BP_SteyrAugPickup.BP_SteyrAugPickup_C",
+    "Firearms/SMG/BP_AR45Pickup.BP_AR45Pickup_C",
+    "Firearms/SMG/BP_BlackOpsMP5Pickup.BP_BlackOpsMP5Pickup_C",
+    "Firearms/SMG/BP_KrissVectorPickup.BP_KrissVectorPickup_C",
+    "Firearms/SMG/BP_MP5Pickup.BP_MP5Pickup_C",
+    "Firearms/SMG/BP_P90Pickup.BP_P90Pickup_C",
+    "Firearms/Shotgun/BP_BenelliM4Pickup.BP_BenelliM4Pickup_C",
+    "Firearms/Shotgun/BP_PumpActionShotgunPickup.BP_PumpActionShotgunPickup_C",
+    "Firearms/Sidearm/BP_BlackOpsUSPPickup.BP_BlackOpsUSPPickup_C",
+    "Firearms/Sidearm/BP_DeaglePickup.BP_DeaglePickup_C",
+    "Firearms/Sidearm/BP_G18Pickup.BP_G18Pickup_C",
+    "Firearms/Sidearm/BP_M9Pickup.BP_M9Pickup_C",
+    "Firearms/Sidearm/BP_MP7Pickup.BP_MP7Pickup_C",
+    "Firearms/Sidearm/BP_SawnOffShotgunPickup.BP_SawnOffShotgunPickup_C",
+    "Firearms/Sidearm/BP_Winchester45Pickup.BP_Winchester45Pickup_C",
+    "Firearms/Sniper/BP_BarrettM82Pickup.BP_BarrettM82Pickup_C",
+    "Firearms/Sniper/BP_HuntingRiflePickup.BP_HuntingRiflePickup_C",
+    "Firearms/Sniper/BP_M2010Pickup.BP_M2010Pickup_C",
+    "Firearms/Sniper/BP_MosinNagantPickup.BP_MosinNagantPickup_C",
+    "Firearms/Special/BP_CrossbowPickup.BP_CrossbowPickup_C",
+    "Firearms/Special/BP_FlareGunPickup.BP_FlareGunPickup_C",
+    "Firearms/Special/BP_GrenadeLauncherPickup.BP_GrenadeLauncherPickup_C",
+    "Firearms/Special/BP_RocketLauncherPickup.BP_RocketLauncherPickup_C",
+    "Melee/1Handed/BP_ButcherKnifePickup.BP_ButcherKnifePickup_C",
+    "Melee/1Handed/BP_DarkMachetePickup.BP_DarkMachetePickup_C",
+    "Melee/1Handed/BP_HammerPickup.BP_HammerPickup_C",
+    "Melee/1Handed/BP_IceAxePickup.BP_IceAxePickup_C",
+    "Melee/1Handed/BP_KnifePickup.BP_KnifePickup_C",
+    "Melee/1Handed/BP_MachetePickup.BP_MachetePickup_C",
+    "Melee/1Handed/BP_PoliceBatonPickup.BP_PoliceBatonPickup_C",
+    "Melee/1Handed/BP_TacticalHatchetPickup.BP_TacticalHatchetPickup_C",
+    "Melee/2Handed/BP_BaseballBatPickup.BP_BaseballBatPickup_C",
+    "Melee/2Handed/BP_CrowbarPickup.BP_CrowbarPickup_C",
+    "Melee/2Handed/BP_FiremansAxePickup.BP_FiremansAxePickup_C",
+    "Melee/2Handed/BP_KatanaPickup.BP_KatanaPickup_C",
+    "Melee/2Handed/BP_PickaxePickup.BP_PickaxePickup_C",
+    "Melee/2Handed/BP_SledgehammerPickup.BP_SledgehammerPickup_C",
+    "Melee/BP_MeleePickup.BP_MeleePickup_C",
+    "Throwables/BP_FragGrenadePickup.BP_FragGrenadePickup_C",
+    "Throwables/BP_MolotovCocktailPickup.BP_MolotovCocktailPickup_C",
+    "Throwables/BP_NoiseMakerPickup.BP_NoiseMakerPickup_C",
+    "Throwables/BP_PipeBombPickup.BP_PipeBombPickup_C",
+    "Throwables/BP_ThrowablePickup.BP_ThrowablePickup_C",
+}
+local Marked = { n = 0 }
+local function MarkWeapons()
+    if Marked.at and os.clock() - Marked.at < 10 then return end
+    Marked.at = os.clock()
+    local new = 0
+    for _, path in ipairs(WEAPONS) do
+        local pkg, class = path:match("^(.*)%.([^%.]+)$")
+        local full = "/Game/Inventory/Items/Pickups/Weapons/" .. pkg .. ".Default__" .. class
+        local cdo = StaticFindObject(full)
+        if Valid(cdo) and Marked[full] ~= Addr(cdo) then
+            Marked[full] = Addr(cdo)
+            if cdo.bReplicates ~= true then cdo.bReplicates = true; new = new + 1 end
+        end
+    end
+    if new > 0 then Marked.n = Marked.n + new; Log("Armas preparadas para a rede: " .. Marked.n) end
 end
 
 local waitingHost = false
 local function HostTick(localPC, remote)
+    Try("Armas", MarkWeapons)
     Try("Personagem do host", function() KeepHostBody(localPC, remote) end)
     Try("Mortes", function() WatchDeaths(localPC) end)
     Me.pc = localPC
+    if #remote > 0 and Valid(Me.char) and IsDead(Me.char) and not (Valid(PawnOf(localPC)) and not IsDead(PawnOf(localPC))) then
+        Try("Mouse na morte", function() DeathMouse(localPC) end)
+    end
     Try("Roupas", WearTick)
     if #remote > 0 and IsPlayerCharacter(Me.char) and not IsDead(Me.char) then
         Try("Itens", function() ShareHeld(Me.char) end)
@@ -811,6 +1035,47 @@ local function PrepareClient(pc, pawn)
     Try("Camera", function() Look(pc, pawn) end)
 end
 
+local function Flag(o, name)
+    local ok, v = pcall(function() return o[name] end)
+    if ok and type(v) == "number" then return string.format("%.0f", v) end
+    return ok and type(v) == "boolean" and (v and "sim" or "nao") or "?"
+end
+
+-- Correndo, mas com a velocidade de quem anda: usa a velocidade de corrida do jogo.
+local function FixSprint(pawn)
+    local move, st = Obj(pawn, "CharacterMovement"), Obj(pawn, "StaminaComponent")
+    if not move or not st then return end
+    local running = st.CurrentlySprinting == true or pawn["Sprinting?"] == true
+    if running and st.CurrentStamina > 1 and st.SprintSpeed > move.MaxWalkSpeed + 20
+        and move.MaxWalkSpeed >= st.WalkSpeed - 20 then
+        if (Client.sprints or 0) < 5 then
+            Client.sprints = (Client.sprints or 0) + 1
+            Log(string.format("Corrida corrigida: %.0f -> %.0f", move.MaxWalkSpeed, st.SprintSpeed))
+        end
+        move.MaxWalkSpeed = st.SprintSpeed
+    end
+end
+
+local function Report(pc, pawn)
+    if Client.reported and os.clock() - Client.reported < 10 then return end
+    Client.reported = os.clock()
+    Client.reports = (Client.reports or 0) + 1
+    if Client.reports > 15 then return end
+    local v, move, st = pawn:GetVelocity(), Obj(pawn, "CharacterMovement"), Obj(pawn, "StaminaComponent")
+    local items, names = {}, {}
+    pawn:GetAttachedActors(items, true, false)
+    for _, i in ipairs(items) do
+        local a = i
+        pcall(function() a = i:get() end)
+        if Valid(a) then names[#names + 1] = Name(a) end
+    end
+    Log(string.format("Estado: vel %.0f max %s | correr=%s/%s folego=%s velCorrida=%s velAndar=%s | arma equipada=%s na mao=%s guarda=%s atacando=%s | itens: %s | tela=%s",
+        math.sqrt(v.X ^ 2 + v.Y ^ 2), Flag(move, "MaxWalkSpeed"), Flag(st, "CurrentlySprinting"), Flag(pawn, "Sprinting?"),
+        Flag(st, "CurrentStamina"), Flag(st, "SprintSpeed"), Flag(st, "WalkSpeed"), Flag(pawn, "MeleeWeaponEquipped?"),
+        Flag(pawn, "HoldingMelee?"), Flag(pawn, "InMeleeStance?"), Flag(pawn, "Attacking?"),
+        #names > 0 and table.concat(names, ",") or "nenhum", tostring(Obj(pawn, "InGameUI") ~= nil)))
+end
+
 local function ClientTick(pc)
     Client.pc = pc
     Try("Mortes", function() WatchDeaths(pc) end)
@@ -847,6 +1112,8 @@ local function ClientTick(pc)
         Try("Movimento", function() FixClientMovement(pawn) end)
     end
     if Client.done then
+        Try("Corrida", function() FixSprint(pawn) end)
+        Try("Estado", function() Report(pc, pawn) end)
         if not Client.hudOk then Try("Barra de vida", function() EnsureHUD(pc, pawn) end) end
         -- Rede de seguranca: se o host ainda mandar como espectador, assume o controle aqui.
         if not Client.roleChecked and now - Client.since > 6 then
@@ -887,7 +1154,7 @@ end
 -- juncao comeca desligada. O F6 mede os dois jeitos e fica com o que travou menos.
 local function lastRoleIsClient() return lastRole == "cliente" end
 local COMBINE = "p.NetEnableMoveCombining"
-local Probe = { order = { 0, 1, 0, 1 }, need = 10, maxLines = 25 }
+local Probe = { order = { 0, 1, 0, 1 }, need = 10, maxLines = 12 }
 
 local function SetCombining(pc, value)
     KSL():ExecuteConsoleCommand(pc, COMBINE .. " " .. value, pc)
@@ -965,13 +1232,23 @@ local function Tick()
     end
     if role == "host" or role == "cliente" then
         Try("Gancho das roupas", HookWear)
+        Try("Correio", function() HookMail(role) end)
         Try("Conferir roupas", CheckWear)
     end
     if role == "host" then HostTick(pc, remote)
     elseif role == "cliente" then
         ClientTick(pc)
+        -- mede as travadinhas sozinho, uma vez, depois de um tempo de jogo
+        if Client.done and not Mail.probed and os.clock() - Client.arrived > 40 then
+            Mail.probed = true
+            ProbeReset()
+            Probe.done = false
+        end
+        if Valid(PawnOf(pc)) then Try("Recados", function() SendMail(pc) end) end
         if Client.done and not Client.smooth then
             Client.smooth = true
+            -- espera a arma chegar antes de processar o aviso de que ela foi equipada
+            Try("Avisos", function() KSL():ExecuteConsoleCommand(pc, "net.DelayUnmappedRPCs 1", pc) end)
             Try("Juncao", function() Log("Juncao de passos desligada (motor respondeu " .. tostring(SetCombining(pc, 0)) .. ")") end)
         end
     end
@@ -992,11 +1269,7 @@ local function SafeTick()
         Log(string.format("Peso do mod no ultimo minuto: media %.1f ms, pior %.0f ms", Cost.sum / 60, Cost.max))
         Cost.n, Cost.sum, Cost.max = 0, 0, 0
         Cost.reports = (Cost.reports or 0) + 1
-        if Cost.reports == 1 then
-            t = os.clock()
-            FindAllOf("PlayerController")
-            Log(string.format("Comparacao: a busca antiga levava %.0f ms", (os.clock() - t) * 1000))
-        elseif Cost.reports >= 10 then
+        if Cost.reports >= 10 then
             Cost.n = 61
         end
     end
@@ -1024,6 +1297,7 @@ local function Retry()
     Client = { restarts = 0 }
     local pc = Controllers()
     local pawn = pc and PawnOf(pc)
+    if lastRole == "host" and pc and (not Valid(pawn) or IsDead(pawn)) then Try("Renascer", function() HostRespawn(pc) end) end
     if lastRole ~= "solo" and IsPlayerCharacter(pawn) and not IsDead(pawn) then Release(pc, pawn) end
     Tick()
     Info()
