@@ -1,4 +1,4 @@
--- MPFix v6.8 - SurrounDead (UE 5.6)
+-- MPFix v6.9 - SurrounDead (UE 5.6)
 -- Baseado no SurrounDead-MP-Fix de Seebrasse345 (MIT).
 -- O MESMO arquivo serve para o host e para quem entra: o papel e detectado sozinho.
 --
@@ -6,7 +6,7 @@
 -- jogo (o nome exposto e K2_GetPawn). O mod nunca via o personagem que criava e
 -- fazia outro a cada 9 segundos.
 
-local VERSION = "6.8"
+local VERSION = "6.9"
 
 local Config = {
     LoopMs = 1000,          -- intervalo da checagem
@@ -422,7 +422,32 @@ local function OnHurt(self)
     if Shake.lines < 1 then Shake.lines = 1; Log("Tremida da tela cortada: quem apanhou foi outro jogador") end
 end
 
+-- Rasgar roupa, encher garrafa, desmontar na bancada, abrir caixa: o jogo cria o item novo
+-- so no PC de quem clicou, e o host (que manda nos itens) nunca fica sabendo. O amigo avisa
+-- o host, e o host poe o item na mochila dele (ou no chao, se nao couber).
+local MAIL_GIFT = "MPFIXI|"
+local Gift = { out = {}, todo = {}, made = {}, lines = 0 }
+local function GiftPath(id) return Valid(id) and id:GetFullName():match("(/Game/%S+)$") end
+
+local function HookGifts()
+    HookGame(JIG .. "JigTryAddItemSomewhere", "item criado", function(self, _, id, count, added)
+        local path, owner = GiftPath(id:get()), self:get():GetOwner()
+        if not path then return end
+        if lastRole == "host" then Gift.made[Addr(owner) .. path] = os.clock(); return end
+        if lastRole ~= "cliente" or not IsPlayerCharacter(owner) then return end
+        local n, was = count:get(), added:get()
+        if type(n) ~= "number" or n < 1 or #Gift.out > 30 then return end
+        Gift.out[#Gift.out + 1] = path .. "|" .. math.floor(n)
+        if was ~= true then added:set(true) end       -- o host entrega: o jogo pode gastar a roupa
+        if Gift.lines < 15 then
+            Gift.lines = Gift.lines + 1
+            Log("Item criado neste PC, pedido ao host: " .. path:match("([^%.]+)$") .. " x" .. math.floor(n) .. " | aqui: " .. tostring(was))
+        end
+    end)
+end
+
 local function HookFight(role)
+    HookGifts()
     if role == "host" then
         for _, fn in ipairs({ "ReceiveAnyDamage", "Client_HitEffects", "Client_CameraShake" }) do
             HookGame("/Game/Blueprints/BP_PlayerCharacter.BP_PlayerCharacter_C:" .. fn, "tremida " .. fn, OnHurt)
@@ -578,6 +603,13 @@ local function HookMail(role)
                     local name = text:sub(8, 31):gsub("[^%w_%-]", "")
                     if name ~= "" then Mail.names[Addr(self:get())] = name end
                     return
+                elseif text:sub(1, #MAIL_GIFT) == MAIL_GIFT then
+                    local path, count = text:sub(#MAIL_GIFT + 1):match("^(/Game/[^|]+)|(%d+)$")
+                    count = tonumber(count)
+                    if path and count >= 1 and count <= 200 and #Gift.todo < 40 then
+                        Gift.todo[#Gift.todo + 1] = { pc = self:get(), path = path, count = count, at = os.clock() }
+                    end
+                    return
                 elseif text:sub(1, #MAIL_VERSION) == MAIL_VERSION then
                     local v = text:sub(#MAIL_VERSION + 1, #MAIL_VERSION + 8):gsub("[^%d%.]", "")
                     local key = Addr(self:get())
@@ -620,6 +652,7 @@ local function SendSpeed(pc)
         Mail.named, Mail.namedAt = Mail.named + 1, os.clock()
         pc:ServerExecRPC("MPFIXN|" .. tostring(os.getenv("COMPUTERNAME") or ""):sub(1, 24))
     end
+    while #Gift.out > 0 do pc:ServerExecRPC(MAIL_GIFT .. table.remove(Gift.out, 1)) end
     local pawn = PawnOf(pc)
     local move = IsPlayerCharacter(pawn) and Obj(pawn, "CharacterMovement")
     local now, speed = os.clock(), move and math.floor(move.MaxWalkSpeed + 0.5) or -1   -- -1 = "estou aqui, sem boneco"
@@ -760,6 +793,49 @@ local function LoadItems(key)
     return #list > 0 and list or nil
 end
 
+-- Chama uma funcao do jogo cuja conta de parametros de saida nao aparece no despejo. Com a
+-- conta errada o UE4SS recusa ANTES de executar, entao da para tentar a proxima.
+local Fits = {}
+local function CallFit(jig, fn, fixed, ...)
+    local args, first = { ... }, nil
+    for _, extra in ipairs(Fits[fn] and { Fits[fn] } or { 4, 5, 2, 3, 0, 1, 6 }) do
+        for i = 1, extra do args[fixed + i] = {} end
+        local ok, err = pcall(function() jig[fn](jig, table.unpack(args, 1, fixed + extra)) end)
+        for i = 1, extra do args[fixed + i] = nil end
+        if ok then Fits[fn] = extra; return end
+        first = first or err
+        if not tostring(err):lower():find("param", 1, true) then break end
+    end
+    error(first, 0)
+end
+
+local function FindAsset(path)
+    local asset = StaticFindObject(path)
+    if not Valid(asset) then pcall(function() LoadAsset(path) end); asset = StaticFindObject(path) end
+    return Valid(asset) and asset or nil
+end
+
+-- Host: entrega o que os amigos criaram (roupa rasgada etc.), se o jogo ja nao entregou.
+local function GiveGifts()
+    while Gift.todo[1] and os.clock() - Gift.todo[1].at > 0.4 do
+        local g = table.remove(Gift.todo, 1)
+        local pawn = Valid(g.pc) and PawnOf(g.pc)
+        local jig = IsPlayerCharacter(pawn) and not IsDead(pawn) and Obj(pawn, "BP_JigMultiplayer")
+        if jig then
+            local what, result = g.path:match("([^%.]+)$") .. " x" .. g.count, nil
+            local asset = FindAsset(g.path)
+            if (Gift.made[Addr(pawn) .. g.path] or -10) > g.at - 1.5 then result = "o jogo ja entregou"
+            elseif not asset then result = "ERRO: item nao encontrado"
+            else
+                local ok, err = pcall(CallFit, jig, "AddNewItemSomewhere", 6, asset, g.count, nil, 0, true, FName("None"))
+                result = ok and "entregue" or "ERRO: " .. tostring(err):sub(-140)
+            end
+            Gift.lines = Gift.lines + 1
+            if Gift.lines < 40 then Log("Item criado por " .. Name(pawn) .. ": " .. what .. " | " .. result) end
+        end
+    end
+end
+
 -- Devolve antes de o amigo receber o personagem: o jogo manda tudo junto, como os itens iniciais.
 local function GiveItems(pawn, list)
     local jig = Obj(pawn, "BP_JigMultiplayer")
@@ -777,14 +853,13 @@ local function GiveItems(pawn, list)
     table.sort(list, function(a, b) return a.where ~= "-" and b.where == "-" end)
     local lost = {}
     for _, it in ipairs(list) do
-        local asset = StaticFindObject(it.path)
-        if not Valid(asset) then pcall(function() LoadAsset(it.path) end); asset = StaticFindObject(it.path) end
+        local asset = FindAsset(it.path)
         local done = false
         if Valid(asset) then
             if it.where ~= "-" then
-                done = put("no lugar", function() jig:AddItemToContainerByName(FName(it.where), asset, it.count, true, nil, 0, {}, {}, {}, {}, {}) end)
+                done = put("no lugar", function() CallFit(jig, "AddItemToContainerByName", 6, FName(it.where), asset, it.count, true, nil, 0) end)
             end
-            done = done or put("solto", function() jig:AddNewItemSomewhere(asset, it.count, nil, 0, false, FName("None"), {}, {}, {}, {}) end)
+            done = done or put("solto", function() CallFit(jig, "AddNewItemSomewhere", 6, asset, it.count, nil, 0, false, FName("None")) end)
         end
         if not done then lost[#lost + 1] = it.path:match("([^%.]+)$") end
     end
@@ -1119,7 +1194,57 @@ end
 
 -- Renascer: num dos pontos do proprio jogo (os mesmos do botao de renascer). O jogo sorteia
 -- no mapa inteiro; aqui vai o mais perto do grupo, com chao, e nunca em cima da briga.
-local function RespawnPoint(actor, loc)
+-- Antes deles vem a cama ou o saco de dormir: o do proprio jogador ou, se nao tiver, o do host.
+local Beds = { own = {}, lines = 0 }
+local function BedOf(pc)
+    local ok, x, y, z = pcall(function()
+        if pc.RespawnPointEnabled ~= true then return nil end
+        local t = pc.RespawnLoc.Translation
+        return t.X, t.Y, t.Z
+    end)
+    if ok and type(x) == "number" and (math.abs(x) + math.abs(y) + math.abs(z)) > 1 then return { X = x, Y = y, Z = z } end
+end
+
+local function BedPoint(pc, actor, hostPC)
+    for i, bed in ipairs({ Beds.own[Addr(pc)] or false, BedOf(pc) or false, BedOf(hostPC) or false }) do
+        if bed then
+            local floor, hit = Trace(actor, { X = bed.X, Y = bed.Y, Z = bed.Z + 120 }, { X = bed.X, Y = bed.Y, Z = bed.Z - 300 })
+            local z = floor and hit.ImpactPoint and hit.ImpactPoint.Z
+            Log("Renasce na cama/saco de dormir " .. (i < 3 and "dele" or "do host"))
+            return { X = bed.X, Y = bed.Y, Z = (type(z) == "number" and z or bed.Z) + 95 }
+        end
+    end
+end
+
+-- Um amigo usou a cama: anota se a opcao escolhida foi a de marcar o ponto.
+local function OnBed(self, option, by)
+    if lastRole ~= "host" then return end
+    local bed, who = self:get(), by:get()
+    if not Valid(bed) or not Valid(who) then return end
+    local tag = option:get().TagName:ToString()
+    local owner
+    for _, pc in ipairs(select(2, Controllers())) do
+        if Same(pc, who) or Same(PawnOf(pc), who) then owner = pc end
+    end
+    if Beds.lines < 8 then Beds.lines = Beds.lines + 1; Log("Cama usada por " .. (owner and Name(owner) or "voce") .. ": " .. tag) end
+    if owner and tag:lower():find("spawn", 1, true) then
+        local l = bed:K2_GetActorLocation()
+        Beds.own[Addr(owner)] = { X = l.X, Y = l.Y, Z = l.Z }
+        Log("Ponto de renascimento de " .. Name(owner) .. " marcado")
+    end
+end
+
+local function HookBeds()
+    local dir = "/Game/Blueprints/BuildingSystem/Actors/Furniture/"
+    for _, path in ipairs({ dir .. "Buildable_Bed.Buildable_Bed_C", dir .. "Buildable_SleepingBag.Buildable_SleepingBag_C",
+        "/Game/Blueprints/Other/Objects/BP_SleepingBag.BP_SleepingBag_C" }) do
+        HookGame(path .. ":OnServerExecuteInteract", "cama " .. path:match("([^%.]+)$"), OnBed)
+    end
+end
+
+local function RespawnPoint(actor, loc, pc, hostPC)
+    local bed = BedPoint(pc, actor, hostPC)
+    if bed then return bed end
     local starts = {}
     for _, p in ipairs(FindAllOf("PlayerStart") or {}) do
         if Valid(p) and p:GetClass():GetFullName():find("/Script/Engine.PlayerStart", 1, true) then
@@ -1258,7 +1383,7 @@ local function GiveCharacter(pc, st, hostPawn)
     local pawn = st.spawned
     if not Valid(pawn) then
         pawn = Try("SpawnActor", function()
-            local where = st.deadAt and RespawnPoint(hostPawn, hostPawn:K2_GetActorLocation()) or SpawnPoint(hostPawn, st.attempts)
+            local where = st.deadAt and RespawnPoint(hostPawn, hostPawn:K2_GetActorLocation(), pc, Me.pc) or SpawnPoint(hostPawn, st.attempts)
             local list = not st.had and not st.returned and LoadItems(Addr(pc)) or nil
             if list then
                 st.returned = true                      -- uma vez por entrada
@@ -1531,6 +1656,7 @@ local function QuickGuard()
         Herd.at = os.clock()
         local _, remote = Controllers()
         if #remote > 0 then ShareZombies(remote) end
+        Try("Itens criados", GiveGifts)
         if #remote > 0 and os.clock() - (Fit.at or 0) >= 3 then
             Fit.at = os.clock()
             local pawns = { Me.char }
@@ -1544,7 +1670,7 @@ end
 -- F6 com o host morto: volta no lugar onde caiu, sem depender da tela do jogo.
 local function HostRespawn(pc)
     if not Me.loc or not Valid(Me.char) or not IsDead(Me.char) then return end
-    local new = SpawnWithKit(Me.char, RespawnPoint(Me.char, Me.loc))
+    local new = SpawnWithKit(Me.char, RespawnPoint(Me.char, Me.loc, pc, pc))
     if not Valid(new) then Log("Nao deu para renascer aqui; tente de novo"); return end
     pc:Possess(new)
     Me.char, Me.died = new, false
@@ -1650,6 +1776,7 @@ local waitingHost = false
 local function HostTick(localPC, remote)
     Try("Armas", MarkWeapons)
     Try("Manter corpo", HookUnpossess)
+    Try("Camas", HookBeds)
     Try("Personagem do host", function() KeepHostBody(localPC, remote) end)
     Try("Mortes", function() WatchDeaths(localPC) end)
     Me.pc = localPC
