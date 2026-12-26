@@ -1,8 +1,8 @@
-# SurrounDead MP Fix v6.0
+# SurrounDead MP Fix v6.1
 
 Correção não oficial para jogar SurrounDead com amigos. Todo mundo instala **o mesmo pacote**: o mod descobre sozinho se o PC está hospedando ou entrando.
 
-> O jogo ainda não tem co-op oficial. Inventário, zumbis, veículos, morte e save podem falhar para quem entra. **Faça cópia do save antes.** A v6.0 passou em testes simulados, mas precisa ser confirmada em partida real.
+> O jogo ainda não tem co-op oficial. Inventário, zumbis, veículos, morte e save podem falhar para quem entra. **Faça cópia do save antes.** A v6.1 passou em testes simulados, mas precisa ser confirmada em partida real.
 
 ## Instalar e atualizar (um arquivo só)
 
@@ -58,6 +58,14 @@ Junte o `UE4SS.log` do **host** e o de **quem entrou**, antes de reabrir o jogo.
 **`Fatal Error: PS scan timed out`:** o `UE4SS.dll` é de uma versão antiga. O certo tem cerca de 20 MB (v4.0.0). Feche o jogo e instale este pacote de novo.
 
 **Janela do UE4SS toda branca:** em `UE4SS-settings.ini`, deixe `GraphicsAPI = dx11` e reabra o jogo.
+
+## v6.1 (em teste: travadinha, golpe do amigo, barra do zumbi)
+
+- Travadinha e corrida lenta de quem entra: o log real mostrou cerca de 30 puxadas para trás por segundo. A causa mais provável é a cápsula do boneco ser replicada em dobro; o host desliga isso. Se ainda houver puxadas, o PC de quem entrou as desfaz.
+- Golpe de quem entra: a durabilidade da arma vinha zerada e o jogo cancelava o golpe. Agora é liberado, e o host aplica o dano uma vez só.
+- Barra de vida: atualiza o zumbi que está na mira, e cada zumbi tem uma identificação própria.
+- Quem entra nasce com os itens iniciais do jogo, também depois de morrer.
+- A junção de passos de rede voltou ao padrão do motor: na medição real, desligada travava mais.
 
 ## v6.0 (em teste: sincronia)
 

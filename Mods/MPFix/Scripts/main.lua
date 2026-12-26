@@ -1,4 +1,4 @@
--- MPFix v6.0 - SurrounDead (UE 5.6)
+-- MPFix v6.1 - SurrounDead (UE 5.6)
 -- Baseado no SurrounDead-MP-Fix de Seebrasse345 (MIT).
 -- O MESMO arquivo serve para o host e para quem entra: o papel e detectado sozinho.
 --
@@ -6,7 +6,7 @@
 -- jogo (o nome exposto e K2_GetPawn). O mod nunca via o personagem que criava e
 -- fazia outro a cada 9 segundos.
 
-local VERSION = "6.0"
+local VERSION = "6.1"
 
 local Config = {
     LoopMs = 1000,          -- intervalo da checagem
@@ -217,32 +217,140 @@ local function TuneNet(pc)
     Tuned[Addr(link)] = link.CurrentNetSpeed
 end
 
--- Vida dos zumbis: o jogo so guarda no host. "x,y,z,vida,max;..."
+-- Engancha uma funcao do jogo uma vez (de novo, se a classe for recarregada).
+local Hooked = {}
+local function HookGame(path, label, fn)
+    local f = StaticFindObject(path)
+    if not Valid(f) or Hooked[path] == Addr(f) then return end
+    Hooked[path] = Addr(f)
+    RegisterHook(path, function(...)
+        local ok, err = pcall(fn, ...)
+        if not ok and not Hooked[label] then Hooked[label] = true; Log("ERRO " .. label .. ": " .. tostring(err)) end
+    end)
+    Log("Acompanhando: " .. label)
+end
+
+-- Vida dos zumbis: o jogo so guarda no host. "id,x,y,z,vida,max;..."
+-- Aim = o ultimo zumbi que o jogo consultou para desenhar a barra (o que esta na mira).
+local Herd = { hp = {}, id = {}, last = 0, bound = {} }
+local Aim = {}
+local function Dist2(l, x, y, z) return (l.X - x) ^ 2 + (l.Y - y) ^ 2 + (l.Z - z) ^ 2 end
+
+local function ShowZombieLife(hp, max)
+    local hud = Obj(Mail.pc, "MyHUD")
+    local bar = hud and Obj(hud, "EnemyHealthBarUI")
+    if not bar then return end
+    bar:UpdateHealth(hp + 0.0, max + 0.0)
+    if hp < max and (Mail.bars or 0) < 8 then
+        Mail.bars = (Mail.bars or 0) + 1
+        Log(string.format("Barra do zumbi na mira: %d de %d", hp, max))
+    end
+end
+
 local function ApplyZombieLife(text)
-    local pawn = PawnOf(Mail.pc)
-    local list, best, bestDist = FindAllOf(ZOMBIE) or {}, nil, 400 ^ 2
-    local here = Valid(pawn) and pawn:K2_GetActorLocation() or nil
-    for x, y, z, hp, max in text:gmatch("(-?%d+),(-?%d+),(-?%d+),(-?%d+),(-?%d+)") do
+    local list, taken
+    for id, x, y, z, hp, max in text:gmatch("(%d+),(-?%d+),(-?%d+),(-?%d+),(-?%d+),(-?%d+)") do
         x, y, z, hp, max = tonumber(x), tonumber(y), tonumber(z), tonumber(hp), tonumber(max)
-        local zombie, near = nil, 250 ^ 2
-        for _, a in ipairs(list) do
-            if Valid(a) then
-                local l = a:K2_GetActorLocation()
-                local d = (l.X - x) ^ 2 + (l.Y - y) ^ 2 + (l.Z - z) ^ 2
-                if d < near then zombie, near = a, d end
+        local zombie = Herd.bound[id]
+        if not Valid(zombie) or Dist2(zombie:K2_GetActorLocation(), x, y, z) > 800 ^ 2 then
+            Herd.bound[id], zombie = nil, nil
+            if not list then
+                list, taken = FindAllOf(ZOMBIE) or {}, {}
+                for _, a in pairs(Herd.bound) do taken[Addr(a)] = true end
             end
+            local near = 300 ^ 2
+            for _, a in ipairs(list) do
+                if Valid(a) and not taken[Addr(a)] then
+                    local d = Dist2(a:K2_GetActorLocation(), x, y, z)
+                    if d < near then zombie, near = a, d end
+                end
+            end
+            if zombie then Herd.bound[id] = zombie; taken[Addr(zombie)] = true end
         end
         local dmg = zombie and Obj(zombie, "DamageComponent")
         if dmg then
             dmg.CurrentHealth, dmg.MaxHealth = hp + 0.0, max + 0.0
-            local d = here and (here.X - x) ^ 2 + (here.Y - y) ^ 2 or bestDist
-            if d < bestDist then best, bestDist = { hp, max }, d end
+            if Aim.zombie == Addr(zombie) and os.clock() - Aim.at < 3 and Aim.shown ~= hp then
+                Aim.shown = hp
+                ShowZombieLife(hp, max)
+            end
         end
     end
-    local hud = best and Obj(Mail.pc, "MyHUD")
-    local bar = hud and Obj(hud, "EnemyHealthBarUI")
-    if bar then bar:UpdateHealth(best[1] + 0.0, best[2] + 0.0) end
     if not Mail.zombies then Mail.zombies = true; Log("Recebendo a vida dos zumbis do host") end
+end
+
+------------------------------------------------------------------ GOLPES
+-- So em quem entra. Antes de cada golpe o jogo pergunta a durabilidade da arma, mas a
+-- lista de itens so existe no host: a resposta vinha zero ("pouca durabilidade") e o
+-- golpe era cancelado. O desgaste de verdade continua sendo contado pelo host.
+local JIG = "/Game/JigSInventory/Jigsaw/Components/BP_JigComponent.BP_JigComponent_C:"
+local MELEE = "/Game/Inventory/Items/Pickups/Weapons/Melee/BP_MeleePickup.BP_MeleePickup_C:"
+local MAIL_HIT = "MPFIXH|"
+local Hits = { seen = {}, queue = {}, lines = 0 }
+
+local function HookFight(role)
+    HookGame("/Game/AI/Zombies/BP_MasterZombie.BP_MasterZombie_C:AIHealthBarInfo", "zumbi na mira", function(self)
+        if lastRole ~= "cliente" then return end
+        local key = Addr(self:get())
+        if Aim.zombie ~= key then Aim.zombie, Aim.shown = key, nil end
+        Aim.at = os.clock()
+    end)
+    HookGame(JIG .. "GetDurability", "durabilidade", function(_, _, durability)
+        if lastRole ~= "cliente" then return end
+        local now = durability:get()
+        if type(now) == "number" and now > 0 then return end
+        durability:set(100.0)
+        if not Hits.told then Hits.told = true; Log("Durabilidade vinha zerada neste PC; golpe liberado") end
+    end)
+    for _, part in ipairs({ "HitBody", "HitHead" }) do
+        HookGame(MELEE .. part, "golpe " .. part, function(self, target, _, _, dmg)
+            local weapon, zombie = self:get(), target:get()
+            if not Valid(weapon) or not Valid(zombie) then return end
+            if lastRole == "host" then
+                local owner = weapon:GetOwner()
+                if not Valid(owner) then return end
+                Hits.seen[Addr(owner)] = os.clock()
+                if Hits.lines < 12 and not Same(owner, Hits.me) then
+                    Hits.lines = Hits.lines + 1
+                    Log("Golpe de " .. Name(owner) .. " contado no host: " .. part)
+                end
+            elseif lastRole == "cliente" then
+                local l, pc = zombie:K2_GetActorLocation(), Mail.me
+                if not Valid(pc) then return end
+                pc:ServerExecRPC(string.format("%s%d,%d,%d,%d,%d", MAIL_HIT, math.floor(l.X), math.floor(l.Y),
+                    math.floor(l.Z), math.floor(dmg:get() + 0.5), part == "HitHead" and 1 or 0))
+            end
+        end)
+    end
+end
+
+-- Host: o golpe que so aconteceu na tela do amigo e aplicado aqui, uma vez.
+local function RelayHits()
+    if #Hits.queue == 0 then return end
+    local wait, now = {}, os.clock()
+    for _, h in ipairs(Hits.queue) do
+        if now - h.at < 0.5 then
+            wait[#wait + 1] = h
+        elseif Valid(h.pc) and Valid(h.pawn) and not IsDead(h.pawn) and (Hits.seen[Addr(h.pawn)] or -10) < h.at - 0.8
+            and Dist2(h.pawn:K2_GetActorLocation(), h.x, h.y, h.z) < 700 ^ 2 then
+            local zombie, near = nil, 300 ^ 2
+            for _, a in ipairs(FindAllOf(ZOMBIE) or {}) do
+                local d = Valid(a) and Dist2(a:K2_GetActorLocation(), h.x, h.y, h.z) or near
+                if d < near then zombie, near = a, d end
+            end
+            local life = zombie and Obj(zombie, "DamageComponent")
+            if life and life.CurrentHealth > 0 then
+                local before = life.CurrentHealth
+                local dmg = (h.dmg >= 1 and h.dmg <= 150) and h.dmg or 25
+                GS():ApplyDamage(zombie, dmg * (h.head and 1.5 or 1.0), h.pc, h.pawn, Static("/Script/Engine.DamageType"))
+                if Hits.lines < 12 then
+                    Hits.lines = Hits.lines + 1
+                    Log(string.format("Golpe de %s aplicado pelo mod: zumbi %.0f -> %.0f", Name(h.pawn), before, life.CurrentHealth))
+                end
+            end
+        end
+    end
+    Hits.queue = wait
 end
 
 local function HookMail(role)
@@ -267,6 +375,13 @@ local function HookMail(role)
                         move.MaxWalkSpeed = speed + 0.0
                     end
                     return
+                elseif text:sub(1, #MAIL_HIT) == MAIL_HIT then
+                    local x, y, z, dmg, head = text:sub(#MAIL_HIT + 1, 80):match("^(-?%d+),(-?%d+),(-?%d+),(-?%d+),(%d)$")
+                    if x and #Hits.queue < 20 then
+                        Hits.queue[#Hits.queue + 1] = { pc = self:get(), pawn = PawnOf(self:get()), at = os.clock(),
+                            x = tonumber(x), y = tonumber(y), z = tonumber(z), dmg = tonumber(dmg), head = head == "1" }
+                    end
+                    return
                 elseif text:sub(1, #MAIL_VERSION) == MAIL_VERSION then
                     local v = text:sub(#MAIL_VERSION + 1, #MAIL_VERSION + 8):gsub("[^%d%.]", "")
                     local key = Addr(self:get())
@@ -277,7 +392,7 @@ local function HookMail(role)
                     end
                     return
                 end
-                if Mail.lines >= 400 or text:sub(1, #MAIL_UP) ~= MAIL_UP then return end
+                if Mail.lines >= 900 or text:sub(1, #MAIL_UP) ~= MAIL_UP then return end
                 Mail.lines = Mail.lines + 1
                 Log("[amigo " .. Name(self:get()):match("%d*$") .. "] " .. text:sub(#MAIL_UP + 1, 260):gsub("%c", " "))
             end)
@@ -315,7 +430,7 @@ local function SendMail(pc)
         pcall(function() pc:ServerExecRPC(MAIL_VERSION .. VERSION) end)
     end
     for _ = 1, 4 do
-        if #Outbox == 0 or Outbox.sent >= 180 then return end
+        if #Outbox == 0 or Outbox.sent >= 320 then return end
         Outbox.sent = Outbox.sent + 1
         local ok, err = pcall(function() pc:ServerExecRPC(MAIL_UP .. table.remove(Outbox, 1)) end)
         if not ok then
@@ -325,23 +440,28 @@ local function SendMail(pc)
     end
 end
 
--- Host, 4 vezes por segundo: manda so os zumbis cuja vida mudou.
-local Herd = { hp = {} }
+-- Host, 4 vezes por segundo: primeiro os zumbis cuja vida mudou, depois o resto em rodizio.
 local function ShareZombies(remote)
-    local out, seen = {}, {}
+    local out, seen, rest = {}, {}, {}
+    local function add(e)
+        if not Herd.id[e.key] then Herd.last = Herd.last + 1; Herd.id[e.key] = Herd.last end
+        local l = e.a:K2_GetActorLocation()
+        out[#out + 1] = string.format("%d,%d,%d,%d,%d,%d", Herd.id[e.key], math.floor(l.X), math.floor(l.Y), math.floor(l.Z), e.hp, e.max)
+        seen[e.key] = e.hp
+    end
     for _, a in ipairs(FindAllOf(ZOMBIE) or {}) do
         local dmg = Valid(a) and Obj(a, "DamageComponent")
         if dmg then
-            local key, hp, max = Addr(a), math.floor(dmg.CurrentHealth + 0.5), math.floor(dmg.MaxHealth + 0.5)
-            seen[key] = hp
-            if Herd.hp[key] ~= hp and #out < 12 then
-                local l = a:K2_GetActorLocation()
-                out[#out + 1] = string.format("%d,%d,%d,%d,%d", math.floor(l.X), math.floor(l.Y), math.floor(l.Z), hp, max)
-            elseif Herd.hp[key] ~= hp then
-                seen[key] = Herd.hp[key]        -- nao coube: vai na proxima
-            end
+            local e = { a = a, key = Addr(a), hp = math.floor(dmg.CurrentHealth + 0.5), max = math.floor(dmg.MaxHealth + 0.5) }
+            if Herd.hp[e.key] ~= e.hp and #out < 12 then add(e)
+            else seen[e.key] = Herd.hp[e.key]; rest[#rest + 1] = e end
         end
     end
+    for _ = 1, math.min(#rest, 12 - #out) do
+        Herd.turn = (Herd.turn or 0) % #rest + 1
+        add(rest[Herd.turn])
+    end
+    for key in pairs(Herd.id) do if seen[key] == nil then Herd.id[key] = nil end end
     Herd.hp = seen
     if #out == 0 then return end
     local text = MAIL_DOWN .. table.concat(out, ";")
@@ -604,7 +724,40 @@ local function SpawnPoint(hostPawn, attempt)
     return { X = loc.X + 200 * math.cos(a), Y = loc.Y + 200 * math.sin(a), Z = loc.Z + 60 }
 end
 
+-- O motor ja sincroniza o andar. Se a capsula (raiz do boneco) TAMBEM for replicada, a
+-- cada envio o host devolve a posicao antiga para o proprio dono: ele e puxado para
+-- tras ~30 vezes por segundo, trava e corre na velocidade de quem anda.
+local function StopPullingBack(pawn)
+    for _, part in ipairs({ "CapsuleComponent", "Mesh" }) do
+        local c = Obj(pawn, part)
+        if c and c.bReplicates ~= false then
+            local before = tostring(c.bReplicates)
+            c:SetIsReplicated(false)
+            Log(string.format("Posicao dupla desligada em %s: %s (%s -> %s)", Name(pawn), part, before, tostring(c.bReplicates)))
+        end
+    end
+end
+
+-- Quem entrou nasce com os itens iniciais do jogo (roupa, faca...), como em jogo novo.
+-- O jogo decide isso no nascimento, por um interruptor da classe: liga, cria, desliga.
+local function SpawnWithKit(hostPawn, where)
+    local class = hostPawn:GetClass()
+    local pkg, name = class:GetFullName():match("(/Game/[^%.]+)%.(%S+)$")
+    local cdo = pkg and StaticFindObject(pkg .. ".Default__" .. name)
+    local ok, before = pcall(function() return cdo["SpawnStartingItems?"] end)
+    local kit = Valid(cdo) and ok and type(before) == "boolean"
+    if kit then cdo["SpawnStartingItems?"] = true end
+    local done, pawn = pcall(function()
+        return hostPawn:GetWorld():SpawnActor(class, where, { Pitch = 0, Yaw = 0, Roll = 0 })
+    end)
+    if kit then cdo["SpawnStartingItems?"] = before end
+    if not done then error(pawn) end
+    Log("Itens iniciais: " .. (kit and "ligados (padrao era " .. tostring(before) .. ")" or "nao deu para ligar"))
+    return pawn
+end
+
 local function PrepareForNetwork(pawn)
+    Try("Posicao dupla", function() StopPullingBack(pawn) end)
     -- SetReplicates rebaixa o papel de rede para "simulado" (quem recebe so assiste).
     -- Por isso so roda se faltar, e EnsureControl acerta o papel depois.
     Try("SetReplicates", function()
@@ -662,8 +815,7 @@ local function GiveCharacter(pc, st, hostPawn)
     local pawn = st.spawned
     if not Valid(pawn) then
         pawn = Try("SpawnActor", function()
-            return hostPawn:GetWorld():SpawnActor(hostPawn:GetClass(),
-                SpawnPoint(hostPawn, st.attempts), { Pitch = 0, Yaw = 0, Roll = 0 })
+            return SpawnWithKit(hostPawn, SpawnPoint(hostPawn, st.attempts))
         end)
         if not Valid(pawn) then
             Log("SpawnActor nao criou nada (talvez sem espaco ao lado do host)")
@@ -878,6 +1030,8 @@ local function QuickGuard()
         Herd.at = os.clock()
         local _, remote = Controllers()
         if #remote > 0 then ShareZombies(remote) end
+        Hits.me = Me.char
+        Try("Golpe do amigo", RelayHits)
     end
 end
 
@@ -999,6 +1153,10 @@ local function HostTick(localPC, remote)
     if #remote > 0 and IsPlayerCharacter(Me.char) and not IsDead(Me.char) then
         Try("Itens", function() ShareHeld(Me.char) end)
         Try("Vida", function() WatchLife(Me.char) end)
+        if Me.unpulled ~= Addr(Me.char) then
+            Me.unpulled = Addr(Me.char)
+            Try("Posicao dupla", function() StopPullingBack(Me.char) end)
+        end
     end
     for _, st in pairs(Players) do st.alive = false end
     if #remote > 0 then
@@ -1140,11 +1298,12 @@ local function FixSprint(pawn)
     end
 end
 
+local Pulls = function() return 0 end
 local function Report(pc, pawn)
     if Client.reported and os.clock() - Client.reported < 10 then return end
     Client.reported = os.clock()
     Client.reports = (Client.reports or 0) + 1
-    if Client.reports > 15 then return end
+    if Client.reports > 40 then return end
     local v, move, st = pawn:GetVelocity(), Obj(pawn, "CharacterMovement"), Obj(pawn, "StaminaComponent")
     local items, names = {}, {}
     pawn:GetAttachedActors(items, true, false)
@@ -1155,11 +1314,11 @@ local function Report(pc, pawn)
     end
     local ping = "?"
     pcall(function() ping = string.format("%.0f", pc.PlayerState:GetPingInMilliseconds()) end)
-    Log(string.format("Estado: ping=" .. ping .. " vel %.0f max %s | correr=%s/%s folego=%s velCorrida=%s velAndar=%s | arma equipada=%s na mao=%s guarda=%s atacando=%s | itens: %s | tela=%s",
+    Log(string.format("Estado: ping=" .. ping .. " vel %.0f max %s | correr=%s/%s folego=%s velCorrida=%s velAndar=%s | arma equipada=%s na mao=%s guarda=%s atacando=%s | itens: %s | tela=%s | puxadas=%d",
         math.sqrt(v.X ^ 2 + v.Y ^ 2), Flag(move, "MaxWalkSpeed"), Flag(st, "CurrentlySprinting"), Flag(pawn, "Sprinting?"),
         Flag(st, "CurrentStamina"), Flag(st, "SprintSpeed"), Flag(st, "WalkSpeed"), Flag(pawn, "MeleeWeaponEquipped?"),
         Flag(pawn, "HoldingMelee?"), Flag(pawn, "InMeleeStance?"), Flag(pawn, "Attacking?"),
-        #names > 0 and table.concat(names, ",") or "nenhum", tostring(Obj(pawn, "InGameUI") ~= nil)))
+        #names > 0 and table.concat(names, ",") or "nenhum", tostring(Obj(pawn, "InGameUI") ~= nil), Pulls()))
 end
 
 local function ClientTick(pc)
@@ -1236,42 +1395,56 @@ local function ClientTick(pc)
 end
 
 ------------------------------------------------------------------ TRAVADINHAS
--- So em quem entra. O motor junta passos para economizar rede, voltando o boneco um
--- passo atras e refazendo; perto de 60 FPS isso acontece de forma irregular. Aqui a
--- juncao comeca desligada. O F6 mede os dois jeitos e fica com o que travou menos.
+-- So em quem entra. Mede, uma vez por partida, quantas puxadas para tras por segundo.
 local function lastRoleIsClient() return lastRole == "cliente" end
-local COMBINE = "p.NetEnableMoveCombining"
-local Probe = { order = { 0, 1, 0, 1 }, need = 10, maxLines = 12 }
-
-local function SetCombining(pc, value)
-    KSL():ExecuteConsoleCommand(pc, COMBINE .. " " .. value, pc)
-    return KSL():GetConsoleVariableIntValue(COMBINE)
-end
+local Probe = { need = 15, maxLines = 8 }
 
 local function ProbeReset()
-    Probe.phase, Probe.lines, Probe.last, Probe.done = 0, 0, nil, true
-    Probe.frames, Probe.time, Probe.worst, Probe.slow = 0, 0, 0, 0
-    Probe.sum = { [0] = { t = 0, bad = 0 }, [1] = { t = 0, bad = 0 } }
+    Probe.lines, Probe.last, Probe.done, Probe.told = 0, nil, true, false
+    Probe.frames, Probe.time, Probe.worst, Probe.slow, Probe.t, Probe.bad = 0, 0, 0, 0, 0, 0
 end
 ProbeReset()
 
-local function ProbeNext(pc)
-    Probe.phase, Probe.t, Probe.last = Probe.phase + 1, 0, nil
-    local value = Probe.order[Probe.phase]
-    if value then
-        Log(string.format("Medicao %d/%d: juncao=%d (motor respondeu %s). Continue correndo",
-            Probe.phase, #Probe.order, value, tostring(SetCombining(pc, value))))
-        return
-    end
+local Hold = { n = 0, total = 0, saved = 0 }
+
+Pulls = function() return Hold.total end
+
+local function ProbeEnd()
     Probe.done = true
-    local on, off = Probe.sum[1], Probe.sum[0]
-    local a, b = on.bad / on.t, off.bad / off.t
-    local keep = (a < b * 0.6) and 1 or 0
-    SetCombining(pc, keep)
-    Log(string.format("RESULTADO: com juncao %.2f travadas/s | sem juncao %.2f travadas/s | ficou %s",
-        a, b, keep == 0 and "SEM juncao (padrao do mod)" or "COM juncao"))
+    Log(string.format("RESULTADO: %.2f travadas/s em %.0f s correndo | puxadas do host: %d, seguradas aqui: %d",
+        Probe.bad / Probe.t, Probe.t, Hold.total, Hold.saved))
     Log(string.format("QUADROS: media %.0f FPS, pior quadro %.0f ms, %d quadros lentos (mais de 33 ms) em %.0f s",
         Probe.frames / math.max(Probe.time, 0.001), Probe.worst * 1000, Probe.slow, Probe.time))
+end
+
+-- Rede de seguranca: se o host ainda puxar o dono para tras, este PC desfaz a puxada
+-- (o host aceita a posicao de quem anda). So liga se acontecer muito.
+local function HoldFrame()
+    if lastRole ~= "cliente" or not Client.done then Hold.last = nil; return end
+    local pawn = Valid(Client.pc) and PawnOf(Client.pc) or nil
+    local move = IsPlayerCharacter(pawn) and Obj(pawn, "CharacterMovement")
+    if not move or move.MovementMode ~= 1 then Hold.last = nil; return end
+    local dt, loc, vel, clock = GS():GetWorldDeltaSeconds(pawn), pawn:K2_GetActorLocation(), pawn:GetVelocity(), os.clock()
+    local now = { key = Addr(pawn), x = loc.X, y = loc.Y, vx = vel.X, vy = vel.Y, v = math.sqrt(vel.X ^ 2 + vel.Y ^ 2) }
+    local old = Hold.last
+    Hold.last = now
+    if clock - (Hold.at or -10) >= 3 then
+        if not Hold.on and Hold.at and Hold.n >= 12 then
+            Hold.on = true
+            Log(string.format("O host ainda puxa para tras (%.0f por segundo); segurando a posicao neste PC", Hold.n / 3))
+        end
+        Hold.at, Hold.n = clock, 0
+    end
+    if not old or old.key ~= now.key or old.v < 150 or now.v < old.v * 0.7 or dt <= 0 or dt > 0.1 then return end
+    local step = old.v * dt
+    local lost = step - ((now.x - old.x) * old.vx + (now.y - old.y) * old.vy) / old.v
+    if lost < step * 0.5 or lost > 150 then return end
+    Hold.n, Hold.total = Hold.n + 1, Hold.total + 1
+    if not Hold.on then return end
+    pawn:K2_SetActorLocation({ X = loc.X + old.vx / old.v * lost, Y = loc.Y + old.vy / old.v * lost, Z = loc.Z + 2 }, true, {}, true)
+    Hold.saved = Hold.saved + 1
+    loc = pawn:K2_GetActorLocation()
+    now.x, now.y = loc.X, loc.Y
 end
 
 local function ProbeFrame()
@@ -1279,7 +1452,7 @@ local function ProbeFrame()
     local pc = Client.pc
     local pawn = Valid(pc) and PawnOf(pc) or nil
     if not IsPlayerCharacter(pawn) then Probe.last = nil; return end
-    if Probe.phase == 0 then ProbeNext(pc) end
+    if not Probe.told then Probe.told = true; Log("Medindo as travadinhas enquanto voce corre") end
 
     local move = Obj(pawn, "CharacterMovement")
     if not move then return end
@@ -1301,10 +1474,9 @@ local function ProbeFrame()
     local dx, dy = now.x - old.x, now.y - old.y
     local along = (dx * old.vx + dy * old.vy) / old.v       -- quanto avancou
     local ratio = along / (old.v * dt)                      -- 1.0 = normal
-    local sum = Probe.sum[Probe.order[Probe.phase]]
-    Probe.t, sum.t = Probe.t + dt, sum.t + dt
+    Probe.t = Probe.t + dt
     if ratio < 0.5 or ratio > 1.7 then
-        sum.bad = sum.bad + 1
+        Probe.bad = Probe.bad + 1
         if Probe.lines < Probe.maxLines then
             Probe.lines = Probe.lines + 1
             local push = move:GetCurrentAcceleration()
@@ -1312,7 +1484,7 @@ local function ProbeFrame()
                 ratio, (push.X ^ 2 + push.Y ^ 2 > 1) and "sim" or "nao", dt * 1000, old.v, now.v, old.max, now.max, tostring(old.mode), tostring(now.mode), now.z - old.z))
         end
     end
-    if Probe.t >= Probe.need then ProbeNext(pc) end
+    if Probe.t >= Probe.need then ProbeEnd() end
 end
 
 ------------------------------------------------------------------ LOOP
@@ -1330,6 +1502,8 @@ local function Tick()
         Try("Gancho das roupas", HookWear)
         Try("Correio", function() HookMail(role) end)
         Try("Conferir roupas", CheckWear)
+        Try("Golpes", function() HookFight(role) end)
+        if role == "cliente" then Mail.me = pc end
     end
     if role == "host" then HostTick(pc, remote)
     elseif role == "cliente" then
@@ -1345,7 +1519,6 @@ local function Tick()
             Client.smooth = true
             -- espera a arma chegar antes de processar o aviso de que ela foi equipada
             Try("Avisos", function() KSL():ExecuteConsoleCommand(pc, "net.DelayUnmappedRPCs 1", pc) end)
-            Try("Juncao", function() Log("Juncao de passos desligada (motor respondeu " .. tostring(SetCombining(pc, 0)) .. ")") end)
         end
     end
 end
@@ -1401,7 +1574,7 @@ local function Retry()
     if lastRole == "cliente" then
         ProbeReset()
         Probe.done = false
-        Log("Medindo as travadinhas: corra em linha reta por uns 45 segundos")
+        Log("Medindo as travadinhas: corra em linha reta por uns 15 segundos")
     end
 end
 
@@ -1433,6 +1606,8 @@ end
 
 if LoopInGameThreadAfterFrames and EngineTickAvailable ~= false then
     LoopInGameThreadAfterFrames(1, function()
+        local held, why = pcall(HoldFrame)
+        if not held and not Hold.failed then Hold.failed = true; Log("ERRO Segurar: " .. tostring(why)) end
         local ok, err = pcall(ProbeFrame)
         if not ok then Probe.done = true; Log("ERRO na medicao (desligada): " .. tostring(err)) end
     end)
