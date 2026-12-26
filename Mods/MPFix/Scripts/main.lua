@@ -1,4 +1,4 @@
--- MPFix v6.3 - SurrounDead (UE 5.6)
+-- MPFix v6.4 - SurrounDead (UE 5.6)
 -- Baseado no SurrounDead-MP-Fix de Seebrasse345 (MIT).
 -- O MESMO arquivo serve para o host e para quem entra: o papel e detectado sozinho.
 --
@@ -6,7 +6,7 @@
 -- jogo (o nome exposto e K2_GetPawn). O mod nunca via o personagem que criava e
 -- fazia outro a cada 9 segundos.
 
-local VERSION = "6.3"
+local VERSION = "6.4"
 
 local Config = {
     LoopMs = 1000,          -- intervalo da checagem
@@ -18,6 +18,7 @@ local Config = {
     MaxClientRestarts = 5,
     MaxAckRetries = 10,
     UndergroundZ = -5000,
+    SafeTime = 5,           -- segundos sem levar dano depois de nascer
     MoveWatch = 30,         -- segundos vigiando o movimento depois que o personagem chega
 }
 
@@ -189,7 +190,7 @@ end
 --   host -> amigo: ClientMessage (so escreve texto no console)
 local MAIL_UP, MAIL_DOWN, ZOMBIE = "MPFIX|", "MPFIXZ|", "BP_MasterZombie_C"
 local MAIL_SPEED, MAIL_VERSION = "MPFIXS|", "MPFIXV|"
-local Mail = { lines = 0, version = {} }
+local Mail = { lines = 0, version = {}, heard = {} }
 
 -- O motor limita quantos bytes por segundo cada amigo recebe. Com muitos zumbis perto,
 -- isso atrasa posicoes e vira travadinha. Sobe o limite (so gasta o que precisar).
@@ -460,6 +461,7 @@ local function HookMail(role)
             pcall(function()
                 local text = msg:get():ToString()
                 if lastRole ~= "host" then return end
+                Mail.heard[Addr(self:get())] = os.clock()
                 if text:sub(1, #MAIL_SPEED) == MAIL_SPEED then
                     -- o host calcula o boneco do amigo com a MESMA velocidade do PC dele
                     local speed = tonumber(text:sub(#MAIL_SPEED + 1))
@@ -511,8 +513,7 @@ local function SendSpeed(pc)
     if Outbox.sent >= 1000 then return end
     local pawn = PawnOf(pc)
     local move = IsPlayerCharacter(pawn) and Obj(pawn, "CharacterMovement")
-    if not move then return end
-    local now, speed = os.clock(), math.floor(move.MaxWalkSpeed + 0.5)
+    local now, speed = os.clock(), move and math.floor(move.MaxWalkSpeed + 0.5) or -1   -- -1 = "estou aqui, sem boneco"
     if speed ~= Mail.lastSpeed or now - (Mail.speedAt or 0) >= 1 then
         Mail.lastSpeed, Mail.speedAt = speed, now
         pc:ServerExecRPC(MAIL_SPEED .. speed)
@@ -797,6 +798,24 @@ end
 
 -- Host: tamanho de cada pancada, para saber se o zumbi bate mais do que devia.
 local Life = { lines = 0, last = {} }
+local Rush = { lines = 0, at = 0 }
+local function WatchRush(pawn)
+    if Rush.lines >= 10 or os.clock() - Rush.at < 8 then return end
+    local here, out = pawn:K2_GetActorLocation(), {}
+    for _, z in ipairs(FindAllOf(ZOMBIE) or {}) do
+        local move = Valid(z) and z["IsDead?"] ~= true and Obj(z, "CharacterMovement")
+        if move and #out < 4 and Dist2(z:K2_GetActorLocation(), here.X, here.Y, here.Z) < 1500 ^ 2 then
+            local v = z:GetVelocity()
+            out[#out + 1] = string.format("%.0f de %.0f (alerta %.0f, ataque %.0f)", math.sqrt(v.X ^ 2 + v.Y ^ 2), move.MaxWalkSpeed,
+                z.AlertMovementSpeed, z.AttackMovementSpeed)
+        end
+    end
+    if #out > 0 then
+        Rush.at, Rush.lines = os.clock(), Rush.lines + 1
+        Log("Velocidade dos zumbis perto de " .. Name(pawn) .. ": " .. table.concat(out, " | "))
+    end
+end
+
 local function WatchLife(pawn)
     local med = Obj(pawn, "MedicalComponent")
     if not med then return end
@@ -806,17 +825,106 @@ local function WatchLife(pawn)
     if old and now < old - 1 and Life.lines < 40 then
         Life.lines = Life.lines + 1
         Log(string.format("Vida de %s: %.0f -> %.0f (max %.0f)", Name(pawn), old, now, med.MaxHealth))
+        Try("Velocidade dos zumbis", function() WatchRush(pawn) end)
     end
 end
 
 ------------------------------------------------------------------ HOST
 local Players = {}   -- por endereco do controller
 
+local function Trace(actor, from, to)
+    local hit, white = {}, { R = 0, G = 0, B = 0, A = 0 }
+    local ok, blocked = pcall(function()
+        return KSL():LineTraceSingle(actor, from, to, 0, false, {}, 0, hit, true, white, white, 0.0)
+    end)
+    if not ok then return nil end
+    return blocked == true, hit
+end
+
+-- Lugar para nascer: no chao, sem parede no caminho e o mais longe possivel dos zumbis.
+local function SafeSpot(actor, loc, attempt)
+    local a0 = ((attempt or 1) - 1) * (math.pi / 2)
+    local fallback = { X = loc.X + 200 * math.cos(a0), Y = loc.Y + 200 * math.sin(a0), Z = loc.Z + 60 }
+    local herd = {}
+    for _, z in ipairs(FindAllOf(ZOMBIE) or {}) do
+        if Valid(z) and z["IsDead?"] ~= true then
+            local l = z:K2_GetActorLocation()
+            if (l.X - loc.X) ^ 2 + (l.Y - loc.Y) ^ 2 < 4000 ^ 2 then herd[#herd + 1] = { l.X, l.Y } end
+        end
+    end
+    local best, score
+    for _, r in ipairs({ 200, 600, 1200 }) do
+        for i = 0, 7 do
+            local x, y = loc.X + r * math.cos(a0 + i * math.pi / 4), loc.Y + r * math.sin(a0 + i * math.pi / 4)
+            local wall = Trace(actor, { X = loc.X, Y = loc.Y, Z = loc.Z + 40 }, { X = x, Y = y, Z = loc.Z + 40 })
+            if wall == nil then return fallback end
+            if not wall then
+                local floor, hit = Trace(actor, { X = x, Y = y, Z = loc.Z + 60 }, { X = x, Y = y, Z = loc.Z - 350 })
+                local z = floor and hit.ImpactPoint and hit.ImpactPoint.Z
+                if type(z) == "number" then
+                    local near = 3000
+                    for _, h in ipairs(herd) do near = math.min(near, math.sqrt((h[1] - x) ^ 2 + (h[2] - y) ^ 2)) end
+                    local points = near - r * 0.5          -- longe dos zumbis, mas sem se afastar a toa
+                    if not score or points > score then score, best = points, { X = x, Y = y, Z = z + 95 } end
+                end
+            end
+        end
+    end
+    return best or fallback
+end
+
 local function SpawnPoint(hostPawn, attempt)
-    local loc = hostPawn:K2_GetActorLocation()
-    -- cada tentativa usa um lado diferente do host, caso haja parede
-    local a = (attempt - 1) * (math.pi / 2)
-    return { X = loc.X + 200 * math.cos(a), Y = loc.Y + 200 * math.sin(a), Z = loc.Z + 60 }
+    return SafeSpot(hostPawn, hostPawn:K2_GetActorLocation(), attempt)
+end
+
+-- Renascer: num dos pontos do proprio jogo (os mesmos do botao de renascer). O jogo sorteia
+-- no mapa inteiro; aqui vai o mais perto do grupo, com chao, e nunca em cima da briga.
+local function RespawnPoint(actor, loc)
+    local starts = {}
+    for _, p in ipairs(FindAllOf("PlayerStart") or {}) do
+        if Valid(p) and p:GetClass():GetFullName():find("/Script/Engine.PlayerStart", 1, true) then
+            local l, tags = p:K2_GetActorLocation(), 0
+            pcall(function() tags = #p.Tags end)
+            starts[#starts + 1] = { X = l.X, Y = l.Y, Z = l.Z, tagged = tags > 0, name = Name(p),
+                d = math.sqrt((l.X - loc.X) ^ 2 + (l.Y - loc.Y) ^ 2) }
+        end
+    end
+    local anyTag = false
+    for _, p in ipairs(starts) do anyTag = anyTag or p.tagged end
+    table.sort(starts, function(a, b) return a.d < b.d end)
+    for _, p in ipairs(starts) do
+        if p.d > 3000 and (p.tagged or not anyTag) then
+            local floor, hit = Trace(actor, { X = p.X, Y = p.Y, Z = p.Z + 50 }, { X = p.X, Y = p.Y, Z = p.Z - 500 })
+            local z = floor and hit.ImpactPoint and hit.ImpactPoint.Z
+            if type(z) == "number" then
+                Log(string.format("Ponto de renascimento do jogo: %s, a %.0f m", p.name, p.d / 100))
+                return { X = p.X, Y = p.Y, Z = z + 95 }
+            end
+        end
+    end
+    Log("Nenhum ponto de renascimento com chao por perto (" .. #starts .. " no mapa); usando um lugar seguro ao lado")
+    return SafeSpot(actor, loc, 1)
+end
+
+-- Quem acaba de nascer: anda na hora e fica uns segundos sem levar dano.
+local Fresh = {}
+local function Protect(pawn)
+    Fresh[#Fresh + 1] = { pawn = pawn, at = os.clock() }
+    Try("Protecao", function() pawn.bCanBeDamaged = false end)
+end
+
+local function WatchFresh()
+    if #Fresh == 0 then return end
+    local keep, now = {}, os.clock()
+    for _, f in ipairs(Fresh) do
+        if Valid(f.pawn) and now - f.at < Config.SafeTime then
+            keep[#keep + 1] = f
+            FixMovement(f.pawn)
+        elseif Valid(f.pawn) then
+            f.pawn.bCanBeDamaged = true
+        end
+    end
+    Fresh = keep
 end
 
 -- O motor ja sincroniza o andar. Se a capsula (raiz do boneco) TAMBEM for replicada, a
@@ -910,7 +1018,8 @@ local function GiveCharacter(pc, st, hostPawn)
     local pawn = st.spawned
     if not Valid(pawn) then
         pawn = Try("SpawnActor", function()
-            return SpawnWithKit(hostPawn, SpawnPoint(hostPawn, st.attempts))
+            local where = st.deadAt and RespawnPoint(hostPawn, hostPawn:K2_GetActorLocation()) or SpawnPoint(hostPawn, st.attempts)
+            return SpawnWithKit(hostPawn, where)
         end)
         if not Valid(pawn) then
             Log("SpawnActor nao criou nada (talvez sem espaco ao lado do host)")
@@ -918,6 +1027,7 @@ local function GiveCharacter(pc, st, hostPawn)
         end
         st.spawned = pawn
         Log("Criado: " .. Name(pawn))
+        Protect(pawn)
     end
 
     if st.handed then
@@ -950,7 +1060,7 @@ local function CheckRemote(pc, hostPawn)
     local body = Valid(pawn) and pawn or st.ready
     if not st.deadAt and IsPlayerCharacter(body) and IsDead(body) then
         st.deadAt, st.attempts, st.had, st.gaveUp = now, 0, true, nil
-        Log(Name(pc) .. " morreu; volta ao seu lado em " .. Config.RespawnDelay .. " s")
+        Log(Name(pc) .. " morreu; renasce em " .. Config.RespawnDelay .. " s")
     end
 
     if IsPlayerCharacter(pawn) and IsDead(pawn) then
@@ -1026,6 +1136,12 @@ local function CheckRemote(pc, hostPawn)
         return
     end
     if st.attempts > 0 and now - st.lastAttempt < Config.RetryEvery then return end
+    -- jogo dele fechou ou caiu: nao fica revivendo um boneco sem ninguem
+    if st.had and Mail.version[key] == VERSION and now - (Mail.heard[key] or now) > 6 then
+        if not st.quiet then st.quiet = true; Log(Name(pc) .. " parou de responder (jogo fechado ou conexao caiu); espero ele voltar") end
+        return
+    end
+    st.quiet = nil
     GiveCharacter(pc, st, hostPawn)
 end
 
@@ -1110,13 +1226,42 @@ local function KeepHostBody(pc, remote)
     end
 end
 
+-- Quando um amigo morre, o jogo solta o jogador numero 1 (o host). Devolve o corpo no
+-- mesmo instante, antes de a tela mudar. A vigia de 50 ms continua como plano B.
+local function KeepOnUnpossess(self)
+    if lastRole ~= "host" or not next(Players) then return end
+    local pc, mine = self:get(), Me.char
+    if not Same(pc, Me.pc) or not Valid(mine) or IsDead(mine) or Valid(PawnOf(pc)) then return end
+    local med = Obj(mine, "MedicalComponent")
+    if med and med.Health <= 0 then return end
+    TakeBack(pc, mine)
+    Release(pc, mine)
+    if (Me.kept or 0) < 5 then Me.kept = (Me.kept or 0) + 1; Log("Corpo do host mantido na hora") end
+end
+
+local unpossessHooked = false
+local function HookUnpossess()
+    if unpossessHooked then return end
+    unpossessHooked = true
+    RegisterHook("/Script/Engine.Controller:UnPossess", function() end, function(self)
+        local ok, err = pcall(KeepOnUnpossess, self)
+        if not ok and not Me.keepFailed then Me.keepFailed = true; Log("ERRO Manter corpo: " .. tostring(err)) end
+    end)
+end
+
 -- Vigia leve, 20 vezes por segundo: so ve se o host ainda tem corpo.
 local function QuickGuard()
     if lastRole == "cliente" then
-        if Me.pc and Valid(Me.pc) then SendSpeed(Me.pc) end
+        if Me.pc and Valid(Me.pc) then
+            SendSpeed(Me.pc)
+            local pawn = PawnOf(Me.pc)                -- nasceu agora: liga o andar sem esperar 1 s
+            if Me.walk and Me.walk.key == Addr(pawn) and os.clock() - Me.walk.at < 5 then Me.walk.fix(pawn) end
+        end
         return
     end
-    if lastRole ~= "host" or not Me.pc or not Valid(Me.pc) or not next(Players) then return end
+    if lastRole ~= "host" then return end
+    Try("Nascer", WatchFresh)
+    if not Me.pc or not Valid(Me.pc) or not next(Players) then return end
     if not Valid(PawnOf(Me.pc)) and Valid(Me.char) and not IsDead(Me.char) then
         local _, remote = Controllers()
         KeepHostBody(Me.pc, remote)
@@ -1138,11 +1283,11 @@ end
 -- F6 com o host morto: volta no lugar onde caiu, sem depender da tela do jogo.
 local function HostRespawn(pc)
     if not Me.loc or not Valid(Me.char) or not IsDead(Me.char) then return end
-    local new = pc:GetWorld():SpawnActor(Me.char:GetClass(), { X = Me.loc.X + 150, Y = Me.loc.Y, Z = Me.loc.Z + 60 },
-        { Pitch = 0, Yaw = 0, Roll = 0 })
+    local new = SpawnWithKit(Me.char, RespawnPoint(Me.char, Me.loc))
     if not Valid(new) then Log("Nao deu para renascer aqui; tente de novo"); return end
     pc:Possess(new)
     Me.char, Me.died = new, false
+    Protect(new)
     CloseDeathScreens()
     GameInput(pc)
     Release(pc, new)
@@ -1243,6 +1388,7 @@ end
 local waitingHost = false
 local function HostTick(localPC, remote)
     Try("Armas", MarkWeapons)
+    Try("Manter corpo", HookUnpossess)
     Try("Personagem do host", function() KeepHostBody(localPC, remote) end)
     Try("Mortes", function() WatchDeaths(localPC) end)
     Me.pc = localPC
@@ -1374,6 +1520,7 @@ local function PrepareClient(pc, pawn)
     Try("InputMapping", EnsureInputMapping)
     Try("InputMode", function() GameInput(pc) end)
     Try("Movimento", function() FixClientMovement(pawn) end)
+    Me.walk = { key = Addr(pawn), at = os.clock(), fix = FixClientMovement }
     Try("Camera", function() Look(pc, pawn) end)
 end
 
