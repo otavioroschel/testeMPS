@@ -1,4 +1,4 @@
--- MPFix v6.1 - SurrounDead (UE 5.6)
+-- MPFix v6.2 - SurrounDead (UE 5.6)
 -- Baseado no SurrounDead-MP-Fix de Seebrasse345 (MIT).
 -- O MESMO arquivo serve para o host e para quem entra: o papel e detectado sozinho.
 --
@@ -6,7 +6,7 @@
 -- jogo (o nome exposto e K2_GetPawn). O mod nunca via o personagem que criava e
 -- fazia outro a cada 9 segundos.
 
-local VERSION = "6.1"
+local VERSION = "6.2"
 
 local Config = {
     LoopMs = 1000,          -- intervalo da checagem
@@ -236,6 +236,53 @@ local Herd = { hp = {}, id = {}, last = 0, bound = {} }
 local Aim = {}
 local function Dist2(l, x, y, z) return (l.X - x) ^ 2 + (l.Y - y) ^ 2 + (l.Z - z) ^ 2 end
 
+-- So em quem entra. A morte do zumbi (cair, virar corpo, liberar o saque) roda so no
+-- host: aqui ele ficava em pe, parado e sem saque. Roda a mesma funcao do jogo neste PC.
+local Dead = { list = {}, seen = {}, lines = 0 }
+local function Fallen(mesh)
+    local ok, v = pcall(function() return mesh:IsAnySimulatingPhysics() end)
+    return ok and v == true
+end
+
+local function KillHere(zombie)
+    local key = Addr(zombie)
+    if Dead.seen[key] then return end
+    Dead.seen[key] = true
+    local before = tostring(zombie["IsDead?"]) .. "/" .. tostring(Fallen(zombie.Mesh))
+    local ok, err = pcall(function() zombie:Death(nil, false) end)
+    zombie["IsDead?"] = true
+    Dead.list[#Dead.list + 1] = { a = zombie, at = os.clock(), before = before, err = not ok and tostring(err):sub(-90) or nil }
+end
+
+local function WatchBodies()
+    if #Dead.list == 0 then return end
+    local keep, now = {}, os.clock()
+    for _, d in ipairs(Dead.list) do
+        local alive = Valid(d.a)
+        if alive and not d.checked and now - d.at >= 0.4 then
+            d.checked = true
+            if not Fallen(d.a.Mesh) then
+                d.forced = true
+                d.a.CapsuleComponent:SetCollisionEnabled(0)
+                d.a.Mesh:SetCollisionProfileName(FName("Ragdoll"), true)
+                d.a.Mesh:SetCollisionEnabled(3)
+                d.a.Mesh:SetAllBodiesSimulatePhysics(true)
+                d.a.Mesh:SetSimulatePhysics(true)
+            end
+        end
+        if alive and now - d.at < 2 then
+            keep[#keep + 1] = d
+        elseif Dead.lines < 8 then
+            Dead.lines = Dead.lines + 1
+            local loot, can = {}, "?"
+            if alive then pcall(function() d.a:JigCanInteract(loot); can = tostring(loot.Result) end) end
+            Log(string.format("Zumbi morto neste PC: antes=%s caido=%s forcado=%s saque=%s existe=%s%s", d.before,
+                alive and tostring(Fallen(d.a.Mesh)) or "?", tostring(d.forced == true), can, tostring(alive), d.err and " | " .. d.err or ""))
+        end
+    end
+    Dead.list = keep
+end
+
 local function ShowZombieLife(hp, max)
     local hud = Obj(Mail.pc, "MyHUD")
     local bar = hud and Obj(hud, "EnemyHealthBarUI")
@@ -270,12 +317,14 @@ local function ApplyZombieLife(text)
         local dmg = zombie and Obj(zombie, "DamageComponent")
         if dmg then
             dmg.CurrentHealth, dmg.MaxHealth = hp + 0.0, max + 0.0
+            if hp <= 0 and max > 0 then Try("Morte do zumbi", function() KillHere(zombie) end) end
             if Aim.zombie == Addr(zombie) and os.clock() - Aim.at < 3 and Aim.shown ~= hp then
                 Aim.shown = hp
                 ShowZombieLife(hp, max)
             end
         end
     end
+    Try("Corpos", WatchBodies)
     if not Mail.zombies then Mail.zombies = true; Log("Recebendo a vida dos zumbis do host") end
 end
 
@@ -285,8 +334,7 @@ end
 -- golpe era cancelado. O desgaste de verdade continua sendo contado pelo host.
 local JIG = "/Game/JigSInventory/Jigsaw/Components/BP_JigComponent.BP_JigComponent_C:"
 local MELEE = "/Game/Inventory/Items/Pickups/Weapons/Melee/BP_MeleePickup.BP_MeleePickup_C:"
-local MAIL_HIT = "MPFIXH|"
-local Hits = { seen = {}, queue = {}, lines = 0 }
+local Hits = { lines = 0 }
 
 local function HookFight(role)
     HookGame("/Game/AI/Zombies/BP_MasterZombie.BP_MasterZombie_C:AIHealthBarInfo", "zumbi na mira", function(self)
@@ -303,54 +351,19 @@ local function HookFight(role)
         if not Hits.told then Hits.told = true; Log("Durabilidade vinha zerada neste PC; golpe liberado") end
     end)
     for _, part in ipairs({ "HitBody", "HitHead" }) do
-        HookGame(MELEE .. part, "golpe " .. part, function(self, target, _, _, dmg)
+        HookGame(MELEE .. part, "golpe " .. part, function(self, target)
             local weapon, zombie = self:get(), target:get()
             if not Valid(weapon) or not Valid(zombie) then return end
             if lastRole == "host" then
                 local owner = weapon:GetOwner()
                 if not Valid(owner) then return end
-                Hits.seen[Addr(owner)] = os.clock()
                 if Hits.lines < 12 and not Same(owner, Hits.me) then
                     Hits.lines = Hits.lines + 1
                     Log("Golpe de " .. Name(owner) .. " contado no host: " .. part)
                 end
-            elseif lastRole == "cliente" then
-                local l, pc = zombie:K2_GetActorLocation(), Mail.me
-                if not Valid(pc) then return end
-                pc:ServerExecRPC(string.format("%s%d,%d,%d,%d,%d", MAIL_HIT, math.floor(l.X), math.floor(l.Y),
-                    math.floor(l.Z), math.floor(dmg:get() + 0.5), part == "HitHead" and 1 or 0))
             end
         end)
     end
-end
-
--- Host: o golpe que so aconteceu na tela do amigo e aplicado aqui, uma vez.
-local function RelayHits()
-    if #Hits.queue == 0 then return end
-    local wait, now = {}, os.clock()
-    for _, h in ipairs(Hits.queue) do
-        if now - h.at < 0.5 then
-            wait[#wait + 1] = h
-        elseif Valid(h.pc) and Valid(h.pawn) and not IsDead(h.pawn) and (Hits.seen[Addr(h.pawn)] or -10) < h.at - 0.8
-            and Dist2(h.pawn:K2_GetActorLocation(), h.x, h.y, h.z) < 700 ^ 2 then
-            local zombie, near = nil, 300 ^ 2
-            for _, a in ipairs(FindAllOf(ZOMBIE) or {}) do
-                local d = Valid(a) and Dist2(a:K2_GetActorLocation(), h.x, h.y, h.z) or near
-                if d < near then zombie, near = a, d end
-            end
-            local life = zombie and Obj(zombie, "DamageComponent")
-            if life and life.CurrentHealth > 0 then
-                local before = life.CurrentHealth
-                local dmg = (h.dmg >= 1 and h.dmg <= 150) and h.dmg or 25
-                GS():ApplyDamage(zombie, dmg * (h.head and 1.5 or 1.0), h.pc, h.pawn, Static("/Script/Engine.DamageType"))
-                if Hits.lines < 12 then
-                    Hits.lines = Hits.lines + 1
-                    Log(string.format("Golpe de %s aplicado pelo mod: zumbi %.0f -> %.0f", Name(h.pawn), before, life.CurrentHealth))
-                end
-            end
-        end
-    end
-    Hits.queue = wait
 end
 
 local function HookMail(role)
@@ -373,13 +386,6 @@ local function HookMail(role)
                             Log(string.format("Velocidade de %s igualada: %.0f -> %.0f", Name(pawn), move.MaxWalkSpeed, speed))
                         end
                         move.MaxWalkSpeed = speed + 0.0
-                    end
-                    return
-                elseif text:sub(1, #MAIL_HIT) == MAIL_HIT then
-                    local x, y, z, dmg, head = text:sub(#MAIL_HIT + 1, 80):match("^(-?%d+),(-?%d+),(-?%d+),(-?%d+),(%d)$")
-                    if x and #Hits.queue < 20 then
-                        Hits.queue[#Hits.queue + 1] = { pc = self:get(), pawn = PawnOf(self:get()), at = os.clock(),
-                            x = tonumber(x), y = tonumber(y), z = tonumber(z), dmg = tonumber(dmg), head = head == "1" }
                     end
                     return
                 elseif text:sub(1, #MAIL_VERSION) == MAIL_VERSION then
@@ -1031,7 +1037,6 @@ local function QuickGuard()
         local _, remote = Controllers()
         if #remote > 0 then ShareZombies(remote) end
         Hits.me = Me.char
-        Try("Golpe do amigo", RelayHits)
     end
 end
 
