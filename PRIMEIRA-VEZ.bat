@@ -22,7 +22,7 @@ exit /b 1
 :clone
 if exist "%DEST%\.git" goto update
 echo Vai abrir o navegador para voce entrar na SUA conta do GitHub.
-git clone https://github.com/massitacaio/SurrounDead-MP-Fix.git "%DEST%"
+call git clone https://github.com/massitacaio/SurrounDead-MP-Fix.git "%DEST%"
 if errorlevel 1 goto fail
 echo.
 echo Baixado em "%DEST%"

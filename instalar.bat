@@ -29,6 +29,7 @@ if not defined GAME goto bad
 set "GAME=%GAME:"=%"
 
 :found
+if not exist "%HERE%Mods\mods.txt" goto incomplete
 set "WIN64=%GAME%\SurrounDead\Binaries\Win64"
 set "LOGIC=%GAME%\SurrounDead\Content\Paks\LogicMods"
 set "MENU=%WIN64%\Mods\SurrounDeadMPMenu"
@@ -58,6 +59,10 @@ xcopy /E /I /Y /Q "%HERE%Mods" "%WIN64%\Mods" >nul
 if errorlevel 1 goto fail
 if exist "%BK%\ip\join_ip.txt" copy /Y "%BK%\ip\join_ip.txt" "%MENU%\" >nul
 if exist "%BK%\ip\host_map.txt" copy /Y "%BK%\ip\host_map.txt" "%MENU%\" >nul
+rem Confere se os mods chegaram mesmo na pasta do jogo
+if not exist "%WIN64%\Mods\mods.txt" goto fail
+if not exist "%WIN64%\Mods\MPFix\Scripts\main.lua" goto fail
+if not exist "%MENU%\Scripts\main.lua" goto fail
 >"%SAVED%" echo %GAME%
 
 echo.
@@ -77,12 +82,18 @@ echo IP salvo: %IP%
 :done
 echo.
 echo No menu do jogo: F8 = hospedar   F9 = entrar   F6 = tentar de novo
-pause
+if not defined AUTO pause
 exit /b 0
 
 :running
 echo.
 echo O jogo esta aberto. Feche e rode de novo.
+if not defined AUTO pause
+exit /b 1
+
+:incomplete
+echo.
+echo Falta a pasta Mods ao lado deste instalador. Extraia o zip inteiro ou rode o PRIMEIRA-VEZ.bat.
 pause
 exit /b 1
 
