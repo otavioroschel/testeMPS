@@ -1,4 +1,4 @@
--- MPFix v6.7 - SurrounDead (UE 5.6)
+-- MPFix v6.8 - SurrounDead (UE 5.6)
 -- Baseado no SurrounDead-MP-Fix de Seebrasse345 (MIT).
 -- O MESMO arquivo serve para o host e para quem entra: o papel e detectado sozinho.
 --
@@ -6,7 +6,7 @@
 -- jogo (o nome exposto e K2_GetPawn). O mod nunca via o personagem que criava e
 -- fazia outro a cada 9 segundos.
 
-local VERSION = "6.7"
+local VERSION = "6.8"
 
 local Config = {
     LoopMs = 1000,          -- intervalo da checagem
@@ -190,7 +190,7 @@ end
 --   host -> amigo: ClientMessage (so escreve texto no console)
 local MAIL_UP, MAIL_DOWN, ZOMBIE = "MPFIX|", "MPFIXZ|", "BP_MasterZombie_C"
 local MAIL_SPEED, MAIL_VERSION = "MPFIXS|", "MPFIXV|"
-local Mail = { lines = 0, version = {}, heard = {} }
+local Mail = { lines = 0, version = {}, heard = {}, names = {} }
 
 -- O motor limita quantos bytes por segundo cada amigo recebe. Com muitos zumbis perto,
 -- isso atrasa posicoes e vira travadinha. Sobe o limite (so gasta o que precisar).
@@ -574,6 +574,10 @@ local function HookMail(role)
                         move.MaxWalkSpeed = speed + 0.0
                     end
                     return
+                elseif text:sub(1, 7) == "MPFIXN|" then
+                    local name = text:sub(8, 31):gsub("[^%w_%-]", "")
+                    if name ~= "" then Mail.names[Addr(self:get())] = name end
+                    return
                 elseif text:sub(1, #MAIL_VERSION) == MAIL_VERSION then
                     local v = text:sub(#MAIL_VERSION + 1, #MAIL_VERSION + 8):gsub("[^%d%.]", "")
                     local key = Addr(self:get())
@@ -610,6 +614,12 @@ end
 -- Amigo: avisa o host na hora em que a velocidade muda, e confirma a cada segundo.
 local function SendSpeed(pc)
     if Outbox.sent >= 1000 then return end
+    -- nome do PC: e por ele que o host acha os itens guardados deste amigo
+    if Mail.namedFor ~= Addr(pc) then Mail.namedFor, Mail.named, Mail.namedAt = Addr(pc), 0, -10 end
+    if Mail.named < 4 and os.clock() - Mail.namedAt > 2 then
+        Mail.named, Mail.namedAt = Mail.named + 1, os.clock()
+        pc:ServerExecRPC("MPFIXN|" .. tostring(os.getenv("COMPUTERNAME") or ""):sub(1, 24))
+    end
     local pawn = PawnOf(pc)
     local move = IsPlayerCharacter(pawn) and Obj(pawn, "CharacterMovement")
     local now, speed = os.clock(), move and math.floor(move.MaxWalkSpeed + 0.5) or -1   -- -1 = "estou aqui, sem boneco"
@@ -662,6 +672,136 @@ local function ShareZombies(remote)
     if #out == 0 then return end
     local text = MAIL_DOWN .. table.concat(out, ";")
     for _, pc in ipairs(remote) do pc:ClientMessage(text, FName("Event"), 0.0) end
+end
+
+------------------------------------------------------------------ ITENS DOS AMIGOS
+-- O save do jogo so guarda o host. Aqui, os itens de cada amigo ficam num texto ao lado do
+-- mod ("amigo_NOMEDOPC.txt"), e nada do save do jogo e tocado.
+-- Linha: item|quantidade|durabilidade|maxima|lugar   (lugar "-" = dentro de outro item)
+local Keep = { name = Mail.names, hold = {}, last = {}, told = {} }
+local modDir = (debug.getinfo(1, "S").source or ""):match("^@?(.*[\\/])[Ss]cripts[\\/]") or "Mods\\MPFix\\"
+local C_ITEMS, C_UID = "ContainerItems_16_16E3D87B4C0AC5D6C9C861B96B5ABA8B", "ReplicationUID_23_EB27D09649B6E02591DCA98708B06332"
+local I_ID, I_COUNT = "ItemID_28_01CA27D84AF7D1014D9E2E83894C1848", "Count_8_DD79AF2A46126A338C8DCCB4616D91CD"
+local I_DUR, S_NAME = "Durability_22_A3557C454274D193D47AB9B71FB0C0CA", "ContainerName_13_2E875F304DF2B4B31A44F98C299C3982"
+
+local function KeepPath(name, old) return modDir .. "amigo_" .. name .. (old and "_anterior" or "") .. ".txt" end
+local function Guid(g) return string.format("%s-%s-%s-%s", tostring(g.A), tostring(g.B), tostring(g.C), tostring(g.D)) end
+
+local function EachItem(pawn, each)
+    local jig = Obj(pawn, "BP_JigMultiplayer")
+    if not jig then return end
+    local names, order = {}, {}
+    jig.ContainersSettings:ForEach(function(i, e) order[i] = e:get()[S_NAME]:ToString() end)
+    jig.MainContainersIDs:ForEach(function(i, e) names[Guid(e:get())] = order[i] end)
+    jig.MainJigContainers:ForEach(function(_, e)
+        local c = e:get()
+        local where = names[Guid(c[C_UID])] or "-"
+        c[C_ITEMS]:ForEach(function(_, i)
+            local item = i:get()
+            local id = item[I_ID]
+            local path = Valid(id) and id:GetFullName():match("(/Game/%S+)$")
+            if path then each(path, item, where) end
+        end)
+    end)
+end
+
+local function ReadItems(pawn)
+    local list = {}
+    EachItem(pawn, function(path, item, where)
+        list[#list + 1] = string.format("%s|%d|%.2f|%.2f|%s", path, item[I_COUNT], item[I_DUR].X, item[I_DUR].Y, where)
+    end)
+    return list
+end
+
+local function KeepItems(key, pawn, st)
+    local name, now = Keep.name[key], os.clock()
+    if not name or Keep.hold[name] or not st.acked or now - st.readyAt < 25 then return end
+    if now - (Mail.heard[key] or -100) > 5 or now - (st.keptAt or -100) < 15 then return end
+    st.keptAt = now
+    local list = ReadItems(pawn)
+    if #list == 0 then return end
+    local text = table.concat(list, "\n")
+    if Keep.last[name] == text then return end
+    local f, err = io.open(KeepPath(name), "w")
+    if not f then
+        if not Keep.told.write then Keep.told.write = true; Log("AVISO: nao consegui gravar os itens de " .. name .. ": " .. tostring(err)) end
+        return
+    end
+    f:write(text, "\n")
+    f:close()
+    Keep.last[name] = text
+    if not Keep.told[name] then
+        Keep.told[name] = true
+        local short = {}
+        for i = 1, math.min(#list, 14) do
+            local path, count, dur, _, where = list[i]:match("^(.-)|(.-)|(.-)|(.-)|(.*)$")
+            short[#short + 1] = string.format("%s x%s d%s em %s", path:match("([^%.]+)$"), count, dur, where)
+        end
+        Log(string.format("Itens de %s guardados: %d (%s)", name, #list, table.concat(short, "; ")))
+    end
+end
+
+local function MoveOld(name)
+    os.remove(KeepPath(name, true))
+    os.rename(KeepPath(name), KeepPath(name, true))
+    Keep.last[name] = nil
+end
+
+local function LoadItems(key)
+    local name = Keep.name[key]
+    local f = name and io.open(KeepPath(name), "r")
+    if not f then return nil end
+    local list = {}
+    for line in (f:read("*a") or ""):gmatch("[^\r\n]+") do
+        local path, count, dur, max, where = line:match("^(/Game/[^|]+)|(%d+)|([%d%.%-]+)|([%d%.%-]+)|([^|]+)$")
+        if path then list[#list + 1] = { path = path, count = tonumber(count), dur = tonumber(dur), max = tonumber(max), where = where } end
+    end
+    f:close()
+    return #list > 0 and list or nil
+end
+
+-- Devolve antes de o amigo receber o personagem: o jogo manda tudo junto, como os itens iniciais.
+local function GiveItems(pawn, list)
+    local jig = Obj(pawn, "BP_JigMultiplayer")
+    if not jig then return 0 end
+    local start, why = #ReadItems(pawn), nil
+    local placed = start
+    local function put(label, fn)
+        local ok, err = pcall(fn)
+        if not ok and not why then why = label .. ": " .. tostring(err):sub(-110) end
+        local n = #ReadItems(pawn)
+        local worked = n > placed
+        placed = math.max(placed, n)
+        return worked
+    end
+    table.sort(list, function(a, b) return a.where ~= "-" and b.where == "-" end)
+    local lost = {}
+    for _, it in ipairs(list) do
+        local asset = StaticFindObject(it.path)
+        if not Valid(asset) then pcall(function() LoadAsset(it.path) end); asset = StaticFindObject(it.path) end
+        local done = false
+        if Valid(asset) then
+            if it.where ~= "-" then
+                done = put("no lugar", function() jig:AddItemToContainerByName(FName(it.where), asset, it.count, true, nil, 0, {}, {}, {}, {}, {}) end)
+            end
+            done = done or put("solto", function() jig:AddNewItemSomewhere(asset, it.count, nil, 0, false, FName("None"), {}, {}, {}, {}) end)
+        end
+        if not done then lost[#lost + 1] = it.path:match("([^%.]+)$") end
+    end
+    local left = {}
+    for _, it in ipairs(list) do left[#left + 1] = it end
+    EachItem(pawn, function(path, item)
+        for i, it in ipairs(left) do
+            if it.path == path then
+                pcall(function() item[I_DUR].X = it.dur end)
+                table.remove(left, i)
+                return
+            end
+        end
+    end)
+    Log(string.format("Itens devolvidos: %d de %d%s%s", placed - start, #list, #lost > 0 and " | faltou: " .. table.concat(lost, ", "):sub(1, 150) or "",
+        why and " | " .. why or ""))
+    return placed - start
 end
 
 ------------------------------------------------------------------ MORTE
@@ -1043,19 +1183,19 @@ end
 
 -- Quem entrou nasce com os itens iniciais do jogo (roupa, faca...), como em jogo novo.
 -- O jogo decide isso no nascimento, por um interruptor da classe: liga, cria, desliga.
-local function SpawnWithKit(hostPawn, where)
+local function SpawnWithKit(hostPawn, where, bare)
     local class = hostPawn:GetClass()
     local pkg, name = class:GetFullName():match("(/Game/[^%.]+)%.(%S+)$")
     local cdo = pkg and StaticFindObject(pkg .. ".Default__" .. name)
     local ok, before = pcall(function() return cdo["SpawnStartingItems?"] end)
     local kit = Valid(cdo) and ok and type(before) == "boolean"
-    if kit then cdo["SpawnStartingItems?"] = true end
+    if kit then cdo["SpawnStartingItems?"] = not bare end
     local done, pawn = pcall(function()
         return hostPawn:GetWorld():SpawnActor(class, where, { Pitch = 0, Yaw = 0, Roll = 0 })
     end)
     if kit then cdo["SpawnStartingItems?"] = before end
     if not done then error(pawn) end
-    Log("Itens iniciais: " .. (kit and "ligados (padrao era " .. tostring(before) .. ")" or "nao deu para ligar"))
+    if not bare then Log("Itens iniciais: " .. (kit and "ligados (padrao era " .. tostring(before) .. ")" or "nao deu para ligar")) end
     return pawn
 end
 
@@ -1119,6 +1259,19 @@ local function GiveCharacter(pc, st, hostPawn)
     if not Valid(pawn) then
         pawn = Try("SpawnActor", function()
             local where = st.deadAt and RespawnPoint(hostPawn, hostPawn:K2_GetActorLocation()) or SpawnPoint(hostPawn, st.attempts)
+            local list = not st.had and not st.returned and LoadItems(Addr(pc)) or nil
+            if list then
+                st.returned = true                      -- uma vez por entrada
+                local new = SpawnWithKit(hostPawn, where, true)
+                local name = Keep.name[Addr(pc)]
+                if Valid(new) then
+                    local ok, given = pcall(GiveItems, new, list)
+                    if ok and given > 0 then return new end
+                    Keep.hold[name] = true              -- nao grava por cima do que nao voltou
+                    Log("AVISO: nao consegui devolver os itens de " .. name .. "; o arquivo ficou guardado. " .. (ok and "" or tostring(given):sub(-120)))
+                    new:K2_DestroyActor()
+                end
+            end
             return SpawnWithKit(hostPawn, where)
         end)
         if not Valid(pawn) then
@@ -1160,6 +1313,7 @@ local function CheckRemote(pc, hostPawn)
     local body = Valid(pawn) and pawn or st.ready
     if not st.deadAt and IsPlayerCharacter(body) and IsDead(body) then
         st.deadAt, st.attempts, st.had, st.gaveUp = now, 0, true, nil
+        if Keep.name[key] and not Keep.hold[Keep.name[key]] and now - (Mail.heard[key] or -100) < 6 then MoveOld(Keep.name[key]) end
         Log(Name(pc) .. " morreu; renasce em " .. Config.RespawnDelay .. " s")
     end
 
@@ -1181,6 +1335,7 @@ local function CheckRemote(pc, hostPawn)
         end
         Try("Itens", function() ShareHeld(pawn) end)
         Try("Vida", function() WatchLife(pawn) end)
+        Try("Guardar itens", function() KeepItems(key, pawn, st) end)
         if st.acked and not st.versionOk and now - st.seen > 40 then
             st.versionOk = true
             if not Mail.version[key] then
@@ -1242,6 +1397,8 @@ local function CheckRemote(pc, hostPawn)
         return
     end
     st.quiet = nil
+    -- espera o PC dele dizer quem e, para achar os itens guardados
+    if not st.had and not Keep.name[key] and now - st.seen < 12 then return end
     GiveCharacter(pc, st, hostPawn)
 end
 

@@ -1,8 +1,8 @@
-# SurrounDead MP Fix v6.7
+# SurrounDead MP Fix v6.8
 
 Correção não oficial para jogar SurrounDead com amigos. Todo mundo instala **o mesmo pacote**: o mod descobre sozinho se o PC está hospedando ou entrando.
 
-> O jogo ainda não tem co-op oficial. Inventário, zumbis, veículos, morte e save podem falhar para quem entra. **Faça cópia do save antes.** A v6.1 foi confirmada em partida real (corrida, golpe e barra do zumbi); a v6.7 ainda precisa ser confirmada.
+> O jogo ainda não tem co-op oficial. Inventário, zumbis, veículos, morte e save podem falhar para quem entra. **Faça cópia do save antes.** A v6.1 foi confirmada em partida real (corrida, golpe e barra do zumbi); a v6.8 ainda precisa ser confirmada.
 
 ## Instalar e atualizar (um arquivo só)
 
@@ -58,6 +58,13 @@ Junte o `UE4SS.log` do **host** e o de **quem entrou**, antes de reabrir o jogo.
 **`Fatal Error: PS scan timed out`:** o `UE4SS.dll` é de uma versão antiga. O certo tem cerca de 20 MB (v4.0.0). Feche o jogo e instale este pacote de novo.
 
 **Janela do UE4SS toda branca:** em `UE4SS-settings.ini`, deixe `GraphicsAPI = dx11` e reabra o jogo.
+
+## v6.8 (em teste: itens dos amigos ficam salvos)
+
+- O PC do host anota os itens de cada amigo em `Mods\MPFix\amigo_NOMEDOPC.txt` a cada 15 segundos, e devolve quando ele entra de novo. O save do jogo não é tocado.
+- Quem morre perde os itens, como no jogo normal. Se o jogo do amigo travar, os itens de antes ficam guardados.
+- Mudar o nome do PC faz o mod tratar o amigo como novo. Acessórios presos a armas podem voltar soltos.
+- Se não der para devolver, o amigo entra com os itens iniciais e o arquivo fica intacto.
 
 ## v6.6 e v6.7 (em teste: mira e tremida)
 
