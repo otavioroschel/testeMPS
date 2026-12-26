@@ -1,4 +1,4 @@
--- MPFix v5.7 - SurrounDead (UE 5.6)
+-- MPFix v5.8 - SurrounDead (UE 5.6)
 -- Baseado no SurrounDead-MP-Fix de Seebrasse345 (MIT).
 -- O MESMO arquivo serve para o host e para quem entra: o papel e detectado sozinho.
 --
@@ -6,7 +6,7 @@
 -- jogo (o nome exposto e K2_GetPawn). O mod nunca via o personagem que criava e
 -- fazia outro a cada 9 segundos.
 
-local VERSION = "5.7"
+local VERSION = "5.8"
 
 local Config = {
     LoopMs = 1000,          -- intervalo da checagem
@@ -23,6 +23,8 @@ local Config = {
 
 local PLAYER_CLASS = "BP_PlayerCharacter"
 local GAME_MAP = "LongdownValley"
+
+local lastRole = nil
 
 local function Log(msg) print("[MPFix] " .. tostring(msg) .. "\n") end
 
@@ -182,6 +184,20 @@ end
 -- travava, e o personagem novo de quem morreu ia parar na mao do host.
 local Me = { dead = {} }   -- char: meu personagem | deaths: mortes ja vistas
 
+local function CloseDeathScreens()
+    local closed = false
+    for _, class in ipairs({ "RespawnScreen_C", "ScreenPermadeath_C" }) do
+        for _, w in ipairs(FindAllOf(class) or {}) do
+            if Valid(w) and w:IsInViewport() then
+                w:RemoveFromParent()
+                closed = true
+                Log("Tela fechada: " .. class)
+            end
+        end
+    end
+    return closed
+end
+
 local function CloseScreens(...)
     local closed = false
     for _, w in ipairs(FindAllOf("UserWidget") or {}) do
@@ -224,7 +240,7 @@ local function Release(pc, pawn)
     Try("Movimento", function() FixMovement(pawn) end)
     Try("Camera", function() Look(pc, pawn) end)
     Try("Tela de morte", function()
-        if CloseScreens("RespawnScreen", "ScreenPermadeath") then GameInput(pc) end
+        if CloseDeathScreens() then GameInput(pc) end
     end)
 end
 
@@ -259,6 +275,144 @@ local function WatchDeaths(pc)
         and IsPlayerCharacter(pawn) and not IsDead(pawn) then
         table.remove(Me.checks, 1)
         Release(pc, pawn)
+    end
+end
+
+------------------------------------------------------------------ ROUPA E ARMA
+-- O jogo avisa cada troca de roupa uma vez so (MC_AttachClothing). Quem entra depois
+-- nunca recebe, e o dono as vezes recebe e nao aplica. O host guarda o ultimo aviso
+-- de cada peca e repete; quem recebe confere se a peca foi mesmo vestida.
+local WEAR_FN = "/Game/Blueprints/BP_PlayerCharacter.BP_PlayerCharacter_C:MC_AttachClothing"
+local PARTS = {
+    "MaleTorsoMesh_37_C39419A54F846168C8ACC7B8047249B8", "MaleArmsMesh_38_E3992D3D4D3FC15857DCCA96943DF404",
+    "MaleBicepsMesh_58_A5C488CE417D90B275C89D85A579F848", "MaleHandsMesh_39_62A6D44C46074AB07761FD8486836B1E",
+    "MaleLegsMesh_40_D743A1EA4C0458D9DB7686B580B34B55", "MaleLowerThighsMesh_60_1BB76DBD438060796E0670BACC379CFB",
+    "MaleLowerLegsMesh_41_C71508734756C346F2E4E5B00E2D7D7A", "MaleFeetMesh_42_052101B64D2CB0C9572A4AAD3997D93B",
+    "FemaleTorsoMesh_49_66B3BA484F8278F2133583B2677358EA", "FemaleArmsMesh_50_5D08A0FA4B92C459DDDD8E8043029F2F",
+    "FemaleBicepsMesh_63_742947C24722CA2991518EA18DF1C2EC", "FemaleHandsMesh_51_994CCC674C6D50AFD49448941EA98F9F",
+    "FemaleLegsMesh_52_7AE6631D44A06557F6DCB28A267ABCF0", "FemaleLowerThighsMesh_64_6FC37310431BCF7E935A9A80E8A8CEFD",
+    "FemaleLowerLegsMesh_53_0981B7444A0C7933ABE436BAE54E9BC8", "FemaleFeetMesh_54_759E5B484609B6B259ECB5ACB9BFA58A",
+}
+local Wear = { chars = {}, check = {} }
+
+local function Object(o) if Valid(o) then return o end end
+
+local function OnWear(self, clothing, mesh, parts, male, part, all)
+    if Wear.sending then return end
+    local pawn, comp = self:get(), Object(clothing:get())
+    if not IsPlayerCharacter(pawn) or not comp then return end
+    -- a estrutura so existe durante a chamada: copia campo por campo
+    local src, copy = parts:get(), {}
+    for _, field in ipairs(PARTS) do copy[field] = Object(src[field]) end
+    local e = { pawn = pawn, comp = comp, mesh = Object(mesh:get()), parts = copy,
+        male = male:get(), part = part:get():ToString(), all = all:get(), at = os.clock() }
+    local key = Addr(pawn)
+    Wear.chars[key] = Wear.chars[key] or { pawn = pawn, items = {} }
+    Wear.chars[key].items[Addr(comp)] = e
+    Wear.chars[key].resend = os.clock() + 1.5
+    Wear.check[#Wear.check + 1] = e
+end
+
+-- A classe do personagem pode ser recarregada junto com o mundo: engancha de novo.
+local function HookWear()
+    local fn = StaticFindObject(WEAR_FN)
+    if not Valid(fn) or Wear.hook == Addr(fn) then return end
+    Wear.hook = Addr(fn)
+    RegisterHook(WEAR_FN, function(...)
+        local ok, err = pcall(OnWear, ...)
+        if not ok and not Wear.failed then Wear.failed = true; Log("ERRO Roupa: " .. tostring(err)) end
+    end)
+    Log("Acompanhando as roupas")
+end
+
+-- Vestiu mesmo? Se nao, veste aqui.
+local function CheckWear()
+    local list = Wear.check
+    if #list == 0 then return end
+    Wear.check = {}
+    for _, e in ipairs(list) do
+        if os.clock() - e.at < 0.3 then
+            Wear.check[#Wear.check + 1] = e
+        elseif Valid(e.pawn) and Valid(e.comp) then
+            Try("Vestir", function()
+                local now = Object(e.comp:GetSkeletalMeshAsset())
+                if e.mesh and not Same(now, e.mesh) then
+                    e.comp:SetSkeletalMeshAsset(e.mesh)
+                    e.pawn:BodyPartVisibility(e.parts, e.male, FName(e.part), e.all)
+                    Log("Roupa vestida pelo mod em " .. Name(e.pawn) .. ": " .. Name(e.mesh))
+                elseif not e.mesh and now then
+                    e.comp:SetSkeletalMeshAsset(nil)
+                end
+            end)
+        end
+    end
+end
+
+-- Host: repete para todo mundo as roupas de um personagem.
+local function SendWear(c)
+    if not Valid(c.pawn) then return end
+    local n = 0
+    for _, e in pairs(c.items) do
+        if Valid(e.comp) and (e.mesh == nil or Valid(e.mesh)) then
+            Wear.sending = true
+            Try("Repetir roupa", function()
+                c.pawn:MC_AttachClothing(e.comp, e.mesh, e.parts, e.male, FName(e.part), e.all)
+            end)
+            Wear.sending = false
+            n = n + 1
+        end
+    end
+    if n > 0 then Log("Roupas de " .. Name(c.pawn) .. " reenviadas: " .. n) end
+end
+
+local function WearTick(everyone)
+    for key, c in pairs(Wear.chars) do
+        if not Valid(c.pawn) then
+            Wear.chars[key] = nil
+        elseif everyone or (c.resend and os.clock() >= c.resend) then
+            c.resend = nil
+            SendWear(c)
+        end
+    end
+end
+
+-- Host: faca e armas sao objetos presos ao corpo. Se nao forem de rede, so o host ve.
+local Held = {}
+local function ShareHeld(pawn)
+    local list = {}
+    pawn:GetAttachedActors(list, true, false)
+    for _, item in ipairs(list) do
+        local a = item
+        pcall(function() a = item:get() end)
+        if Valid(a) then
+            local key, shared = Addr(a), a.bReplicates
+            if not Held[key] then
+                Held[key] = true
+                Log(string.format("Item com %s: %s | rede=%s escondido=%s", Name(pawn), Name(a),
+                    tostring(shared), tostring(a.bHidden)))
+                if not shared then
+                    a:SetReplicates(true)
+                    a:SetReplicateMovement(true)
+                end
+                a:SetNetDormancy(0)
+                a.bOnlyRelevantToOwner = false
+                a:ForceNetUpdate()
+            end
+        end
+    end
+end
+
+-- Host: tamanho de cada pancada, para saber se o zumbi bate mais do que devia.
+local Life = { lines = 0, last = {} }
+local function WatchLife(pawn)
+    local med = Obj(pawn, "MedicalComponent")
+    if not med then return end
+    local key, now = Addr(pawn), med.Health
+    local old = Life.last[key]
+    Life.last[key] = now
+    if old and now < old - 1 and Life.lines < 40 then
+        Life.lines = Life.lines + 1
+        Log(string.format("Vida de %s: %.0f -> %.0f (max %.0f)", Name(pawn), old, now, med.MaxHealth))
     end
 end
 
@@ -384,10 +538,18 @@ local function CheckRemote(pc, hostPawn)
         if now - st.readyAt < Config.MoveWatch then
             Try("Movimento", function() FixMovement(pawn) end)
         end
+        Try("Itens", function() ShareHeld(pawn) end)
+        Try("Vida", function() WatchLife(pawn) end)
+        -- com a tela dele pronta, manda a vida e as roupas de todos
+        if st.ackedAt and now - st.ackedAt >= 5 then
+            st.ackedAt = nil
+            Try("Mandar vida", function() pawn:SendHealthToClient(pawn.MedicalComponent.Health) end)
+            WearTick(true)
+        end
         -- o cliente confirma quando recebeu o personagem; se nao, avisa de novo
         if not st.acked then
             if Same(Obj(pc, "AcknowledgedPawn"), pawn) then
-                st.acked = true
+                st.acked, st.ackedAt = true, now
                 Log("CONFIRMADO: o PC de " .. Name(pc) .. " recebeu o personagem")
             elseif st.acks < Config.MaxAckRetries then
                 st.acks = st.acks + 1
@@ -440,6 +602,14 @@ local function WhoDied(remote)
     end
 end
 
+-- Devolve o corpo sem empilhar uma segunda barra de vida na tela.
+local function TakeBack(pc, mine)
+    local old = Obj(mine, "InGameUI")
+    pc:Possess(mine)
+    local new = Obj(mine, "InGameUI")
+    if old and new and not Same(old, new) and old:IsInViewport() then old:RemoveFromParent() end
+end
+
 -- O host nunca perde o proprio personagem vivo por causa da morte de outro.
 local function KeepHostBody(pc, remote)
     local world = Addr(pc:GetWorld())
@@ -477,7 +647,7 @@ local function KeepHostBody(pc, remote)
     end
     if IsPlayerCharacter(pawn) then
         Log("O jogo te passou para outro personagem (" .. Name(pawn) .. "); devolvendo o seu " .. Name(mine))
-        pc:Possess(mine)
+        TakeBack(pc, mine)
         if not Same(PawnOf(pc), mine) then
             Log("FALHOU: nao consegui devolver o personagem do host")
             Me.char = pawn
@@ -495,13 +665,20 @@ local function KeepHostBody(pc, remote)
         end
         Release(pc, mine)
     elseif not Valid(pawn) then
-        Me.missing = Me.missing or os.clock()
-        if os.clock() - Me.missing >= 1 then
-            Me.missing = nil
-            Log("O jogo te tirou do personagem com voce vivo; devolvendo")
-            pc:Possess(mine)
-            Release(pc, mine)
-        end
+        local med = Obj(mine, "MedicalComponent")
+        if med and med.Health <= 0 then return end          -- morrendo agora
+        Log("O jogo te tirou do personagem com voce vivo; devolvendo")
+        TakeBack(pc, mine)
+        Release(pc, mine)
+    end
+end
+
+-- Vigia leve, 20 vezes por segundo: so ve se o host ainda tem corpo.
+local function QuickGuard()
+    if lastRole ~= "host" or not Me.pc or not Valid(Me.pc) or not next(Players) then return end
+    if not Valid(PawnOf(Me.pc)) and Valid(Me.char) and not IsDead(Me.char) then
+        local _, remote = Controllers()
+        KeepHostBody(Me.pc, remote)
     end
 end
 
@@ -509,6 +686,12 @@ local waitingHost = false
 local function HostTick(localPC, remote)
     Try("Personagem do host", function() KeepHostBody(localPC, remote) end)
     Try("Mortes", function() WatchDeaths(localPC) end)
+    Me.pc = localPC
+    Try("Roupas", WearTick)
+    if #remote > 0 and IsPlayerCharacter(Me.char) and not IsDead(Me.char) then
+        Try("Itens", function() ShareHeld(Me.char) end)
+        Try("Vida", function() WatchLife(Me.char) end)
+    end
     for _, st in pairs(Players) do st.alive = false end
     if #remote > 0 then
         local hostPawn = PawnOf(localPC) or Me.char   -- host morto tambem serve de referencia
@@ -589,6 +772,34 @@ local function MapReady(pc)
     return true
 end
 
+-- Barra de vida, fome e barra de itens (InGameUI). O jogo cria quando o personagem nasce;
+-- em quem entra isso chega cedo demais e se perde. Pede de novo quando ja da para criar.
+local function EnsureHUD(pc, pawn)
+    local ui = Obj(pawn, "InGameUI")
+    if ui and ui:IsInViewport() then
+        if Client.ui and not Same(Client.ui, ui) and Valid(Client.ui) and Client.ui:IsInViewport() then
+            Client.ui:RemoveFromParent()         -- a do personagem que morreu
+        end
+        Client.ui, Client.hudOk = ui, true
+        Log("Barra de vida na tela")
+        return
+    end
+    Client.hudTries = (Client.hudTries or 0) + 1
+    if Client.hudTries > 4 then
+        Client.hudOk = true
+        Log("AVISO: a barra de vida nao apareceu. Mande este UE4SS.log.")
+        return
+    end
+    if not Obj(pawn, "PlayerController") then Try("Dono", function() pawn.PlayerController = pc end) end
+    if ui then
+        Log("Barra de vida existe mas nao estava na tela; colocando")
+        ui:AddToViewport(0)
+    else
+        Log("Criando a barra de vida (tentativa " .. Client.hudTries .. ")")
+        pawn:Client_AddUI()
+    end
+end
+
 local function PrepareClient(pc, pawn)
     Log("Personagem chegou: " .. Name(pawn))
     Try("Telas", function() CloseScreens("MainMenu", "LoadingScreen", "RespawnScreen", "ScreenPermadeath") end)
@@ -628,6 +839,7 @@ local function ClientTick(pc)
     if Client.pawn ~= Addr(pawn) then
         Client.pawn, Client.since, Client.restarts, Client.done = Addr(pawn), now, 0, false
         Client.arrived, Client.roleChecked = now, false
+        Client.hudOk, Client.hudTries = false, 0
         PrepareClient(pc, pawn)
         return
     end
@@ -635,6 +847,7 @@ local function ClientTick(pc)
         Try("Movimento", function() FixClientMovement(pawn) end)
     end
     if Client.done then
+        if not Client.hudOk then Try("Barra de vida", function() EnsureHUD(pc, pawn) end) end
         -- Rede de seguranca: se o host ainda mandar como espectador, assume o controle aqui.
         if not Client.roleChecked and now - Client.since > 6 then
             Client.roleChecked = true
@@ -672,7 +885,6 @@ end
 -- So em quem entra. O motor junta passos para economizar rede, voltando o boneco um
 -- passo atras e refazendo; perto de 60 FPS isso acontece de forma irregular. Aqui a
 -- juncao comeca desligada. O F6 mede os dois jeitos e fica com o que travou menos.
-local lastRole = nil
 local function lastRoleIsClient() return lastRole == "cliente" end
 local COMBINE = "p.NetEnableMoveCombining"
 local Probe = { order = { 0, 1, 0, 1 }, need = 10, maxLines = 25 }
@@ -750,6 +962,10 @@ local function Tick()
         lastRole, Players, Client, Me = role, {}, { restarts = 0 }, { dead = {} }
         Log("Papel neste PC: " .. tostring(role))
         ProbeReset()
+    end
+    if role == "host" or role == "cliente" then
+        Try("Gancho das roupas", HookWear)
+        Try("Conferir roupas", CheckWear)
     end
     if role == "host" then HostTick(pc, remote)
     elseif role == "cliente" then
@@ -830,6 +1046,10 @@ RegisterConsoleCommandHandler("mpinfo", function() Try("mpinfo", Info); return t
 -- Objetos do Unreal so podem ser usados na thread do jogo.
 if LoopInGameThreadWithDelay then
     LoopInGameThreadWithDelay(Config.LoopMs, SafeTick)
+    LoopInGameThreadWithDelay(50, function()
+        local ok, err = pcall(QuickGuard)
+        if not ok and not Me.guardFailed then Me.guardFailed = true; Log("ERRO Vigia: " .. tostring(err)) end
+    end)
 else
     local busy = false
     LoopAsync(Config.LoopMs, function()

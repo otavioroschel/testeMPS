@@ -1,8 +1,8 @@
-# SurrounDead MP Fix v5.7
+# SurrounDead MP Fix v5.8
 
 Correção não oficial para jogar SurrounDead com amigos. Todo mundo instala **o mesmo pacote**: o mod descobre sozinho se o PC está hospedando ou entrando.
 
-> O jogo ainda não tem co-op oficial. Inventário, zumbis, veículos, morte e save podem falhar para quem entra. **Faça cópia do save antes.** A v5.7 passou em testes simulados, mas precisa ser confirmada em partida real.
+> O jogo ainda não tem co-op oficial. Inventário, zumbis, veículos, morte e save podem falhar para quem entra. **Faça cópia do save antes.** A v5.8 passou em testes simulados, mas precisa ser confirmada em partida real.
 
 ## Instalar e atualizar (um arquivo só)
 
@@ -58,6 +58,14 @@ Junte o `UE4SS.log` do **host** e o de **quem entrou**, antes de reabrir o jogo.
 **`Fatal Error: PS scan timed out`:** o `UE4SS.dll` é de uma versão antiga. O certo tem cerca de 20 MB (v4.0.0). Feche o jogo e instale este pacote de novo.
 
 **Janela do UE4SS toda branca:** em `UE4SS-settings.ini`, deixe `GraphicsAPI = dx11` e reabra o jogo.
+
+## v5.8 (em teste: barra de vida, roupas, arma na mão)
+
+- Quem entra: se a barra de vida e a de itens não aparecerem, o mod cria.
+- Roupas: o host guarda o que cada um vestiu e reenvia para quem entra depois. Se a peça chegar e não for vestida, o mod veste.
+- Arma na mão: vira objeto de rede, para os outros verem.
+- Quando um amigo morre, o host recupera o boneco em cerca de 0,05 s, e não mais em 1 s.
+- O log do host mostra cada pancada (`Vida de ...: 100 -> 80`).
 
 ## v5.7 (em teste: travadinhas)
 
