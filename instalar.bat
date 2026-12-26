@@ -1,81 +1,99 @@
 @echo off
 setlocal
-title SurrounDead MP Fix v5.1
+title SurrounDead MP Fix
+set "AUTO="
+if /I "%~1"=="/auto" set "AUTO=1"
+set "HERE=%~dp0"
+set "SAVED=%HERE%pasta_do_jogo.txt"
+
 echo ==========================================
-echo  SurrounDead MP Fix v5.1
-echo  Serve para quem HOSPEDA e para quem ENTRA
+echo  SurrounDead MP Fix - instalador
 echo ==========================================
-echo.
 
 tasklist /FI "IMAGENAME eq SurrounDead-Win64-Shipping.exe" 2>nul | find /I "SurrounDead-Win64" >nul
-if not errorlevel 1 (
-    echo Feche o jogo primeiro e rode de novo.
-    pause
-    exit /b 1
-)
+if not errorlevel 1 goto running
 
-set "GAME=%~1"
-if defined GAME goto check
-if exist "%~dp0SurrounDead\Binaries\Win64\SurrounDead-Win64-Shipping.exe" set "GAME=%~dp0."
-if defined GAME goto check
-for %%D in ("C:\Program Files (x86)\Steam" "C:\Program Files\Steam" "C:\SteamLibrary" "D:\SteamLibrary" "E:\SteamLibrary" "F:\SteamLibrary" "G:\SteamLibrary" "M:\SteamLibrary") do (
-    if exist "%%~D\steamapps\common\SurrounDead\SurrounDead.exe" set "GAME=%%~D\steamapps\common\SurrounDead"
-)
-if defined GAME goto check
-echo Arraste para esta janela a pasta onde fica o SurrounDead.exe e aperte Enter:
+set "GAME="
+if exist "%SAVED%" for /f "usebackq delims=" %%L in ("%SAVED%") do set "GAME=%%L"
+if not defined GAME goto detect
+if exist "%GAME%\SurrounDead\Binaries\Win64\SurrounDead-Win64-Shipping.exe" goto found
+set "GAME="
+
+:detect
+for %%D in ("C:\Program Files (x86)\Steam" "C:\Program Files\Steam" "C:\SteamLibrary" "D:\SteamLibrary" "E:\SteamLibrary" "F:\SteamLibrary" "G:\SteamLibrary" "M:\SteamLibrary") do if exist "%%~D\steamapps\common\SurrounDead\SurrounDead.exe" set "GAME=%%~D\steamapps\common\SurrounDead"
+if defined GAME goto found
+echo.
+echo Arraste para esta janela a pasta que tem o SurrounDead.exe e aperte Enter:
 set /p "GAME=> "
 if not defined GAME goto bad
 set "GAME=%GAME:"=%"
 
-:check
+:found
 set "WIN64=%GAME%\SurrounDead\Binaries\Win64"
 set "LOGIC=%GAME%\SurrounDead\Content\Paks\LogicMods"
+set "MENU=%WIN64%\Mods\SurrounDeadMPMenu"
 if not exist "%WIN64%\SurrounDead-Win64-Shipping.exe" goto bad
 echo Jogo: "%GAME%"
 
-set "BK=%GAME%\MPFix_backup_%RANDOM%%RANDOM%"
-mkdir "%BK%" || goto fail
-if exist "%WIN64%\Mods" xcopy /E /I /Y /Q "%WIN64%\Mods" "%BK%\Mods" >nul || goto fail
+rem Backup da versao anterior (so a ultima) e do IP salvo
+set "BK=%GAME%\MPFix_backup_ultimo"
+if not exist "%BK%" mkdir "%BK%"
+if exist "%WIN64%\Mods" xcopy /E /I /Y /Q "%WIN64%\Mods" "%BK%\Mods" >nul
 for %%F in (dwmapi.dll UE4SS.dll UE4SS-settings.ini) do if exist "%WIN64%\%%F" copy /Y "%WIN64%\%%F" "%BK%\" >nul
-echo Backup: "%BK%"
+if exist "%BK%\ip" rmdir /S /Q "%BK%\ip"
+mkdir "%BK%\ip"
+if exist "%MENU%\join_ip.txt" copy /Y "%MENU%\join_ip.txt" "%BK%\ip\" >nul
+if exist "%MENU%\host_map.txt" copy /Y "%MENU%\host_map.txt" "%BK%\ip\" >nul
 
-rem O .pak antigo tambem cria personagens e briga com a v5: sai do jogo e fica no backup.
-if exist "%LOGIC%\MPSpawnFix_P.pak" move /Y "%LOGIC%\MPSpawnFix_P.pak" "%BK%\" >nul || goto fail
+rem O .pak antigo tambem cria personagens e briga com este mod: vai para o backup
+if exist "%LOGIC%\MPSpawnFix_P.pak" move /Y "%LOGIC%\MPSpawnFix_P.pak" "%BK%\" >nul
 
-copy /Y "%~dp0dwmapi.dll" "%WIN64%\" >nul || goto fail
-copy /Y "%~dp0UE4SS.dll" "%WIN64%\" >nul || goto fail
-copy /Y "%~dp0UE4SS-settings.ini" "%WIN64%\" >nul || goto fail
-xcopy /E /I /Y /Q "%~dp0Mods" "%WIN64%\Mods" >nul || goto fail
+copy /Y "%HERE%dwmapi.dll" "%WIN64%\" >nul
+if errorlevel 1 goto fail
+copy /Y "%HERE%UE4SS.dll" "%WIN64%\" >nul
+if errorlevel 1 goto fail
+copy /Y "%HERE%UE4SS-settings.ini" "%WIN64%\" >nul
+if errorlevel 1 goto fail
+xcopy /E /I /Y /Q "%HERE%Mods" "%WIN64%\Mods" >nul
+if errorlevel 1 goto fail
+if exist "%BK%\ip\join_ip.txt" copy /Y "%BK%\ip\join_ip.txt" "%MENU%\" >nul
+if exist "%BK%\ip\host_map.txt" copy /Y "%BK%\ip\host_map.txt" "%MENU%\" >nul
+>"%SAVED%" echo %GAME%
 
 echo.
-echo Instalado!
+echo INSTALADO!
+if defined AUTO goto done
 echo.
-echo Vai ENTRAR na partida de um amigo? Digite o IP dele.
-echo Vai HOSPEDAR? So aperte Enter.
+echo Vai ENTRAR na partida de um amigo? Digite o IP do host.
+echo Vai HOSPEDAR, ou quer manter o IP ja salvo? So aperte Enter.
 set "IP="
 set /p "IP=IP do host: "
-if defined IP call :saveip
+if not defined IP goto done
+echo %IP%| find ":" >nul
+if errorlevel 1 set "IP=%IP%:7777"
+>"%MENU%\join_ip.txt" echo %IP%
+echo IP salvo: %IP%
+
+:done
 echo.
-echo HOSPEDAR: no menu do jogo aperte F8
-echo ENTRAR:   no menu do jogo aperte F9
-echo F6 = tentar de novo se alguem ficar sem personagem
+echo No menu do jogo: F8 = hospedar   F9 = entrar   F6 = tentar de novo
 pause
 exit /b 0
 
-:saveip
-echo %IP%| find ":" >nul || set "IP=%IP%:7777"
->"%WIN64%\Mods\SurrounDeadMPMenu\join_ip.txt" echo %IP%
-echo IP salvo: %IP%
-exit /b 0
+:running
+echo.
+echo O jogo esta aberto. Feche e rode de novo.
+pause
+exit /b 1
 
 :bad
 echo.
-echo Nao achei o jogo nessa pasta. Precisa ser a pasta que tem o SurrounDead.exe.
+echo Nao achei o jogo. Precisa ser a pasta que tem o SurrounDead.exe.
 pause
 exit /b 1
 
 :fail
 echo.
-echo ERRO ao copiar arquivos. Feche o jogo e confira se a pasta nao esta protegida.
+echo ERRO ao copiar. Feche o jogo e confira se a pasta nao esta protegida.
 pause
 exit /b 1

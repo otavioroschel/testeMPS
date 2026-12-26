@@ -4,14 +4,23 @@ Correção não oficial para jogar SurrounDead com amigos. Todo mundo instala **
 
 > O jogo ainda não tem co-op oficial. Inventário, zumbis, veículos, morte e save podem falhar para quem entra. **Faça cópia do save antes.** A v5.1 passou em testes simulados, mas precisa ser confirmada em partida real.
 
-## Instalar (todos)
+## Primeira vez (todos)
 
-1. Feche o jogo.
-2. Em **Code > Download ZIP**, baixe e extraia a pasta inteira.
-3. Rode `instalar.bat` e, se ele pedir, arraste a pasta que tem o `SurrounDead.exe`.
-4. Quem vai entrar digita o IP do host. Quem vai hospedar só aperta Enter.
+1. Aceite o convite do repositório no GitHub.
+2. Feche o jogo e rode `PRIMEIRA-VEZ.bat`. Se faltar o Git, ele oferece instalar.
+3. Entre na **sua** conta do GitHub quando o navegador abrir.
+4. Arraste a pasta que tem o `SurrounDead.exe` para a janela.
+5. Quem vai entrar digita o IP do host. Quem vai hospedar só aperta Enter.
 
-O instalador faz backup em `MPFix_backup_...`, dentro da pasta do jogo.
+Fica tudo em `C:\Users\SEU_USUARIO\SurrounDead-MP-Fix`.
+
+## Atualizar
+
+Feche o jogo e dê dois cliques em `atualizar.bat`, nessa pasta. Ele dá o `git pull`, instala no jogo e mantém o IP salvo.
+
+Só `git pull` baixa a versão nova, mas não a coloca no jogo: use o `atualizar.bat`.
+
+A versão anterior fica em `MPFix_backup_ultimo`, dentro da pasta do jogo.
 
 ## Hospedar
 
