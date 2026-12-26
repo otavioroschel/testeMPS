@@ -1,4 +1,4 @@
--- MPFix v5.2 - SurrounDead (UE 5.6)
+-- MPFix v5.3 - SurrounDead (UE 5.6)
 -- Baseado no SurrounDead-MP-Fix de Seebrasse345 (MIT).
 -- O MESMO arquivo serve para o host e para quem entra: o papel e detectado sozinho.
 --
@@ -6,7 +6,7 @@
 -- jogo (o nome exposto e K2_GetPawn). O mod nunca via o personagem que criava e
 -- fazia outro a cada 9 segundos.
 
-local VERSION = "5.2"
+local VERSION = "5.3"
 
 local Config = {
     LoopMs = 1000,          -- intervalo da checagem
@@ -17,6 +17,7 @@ local Config = {
     MaxClientRestarts = 5,
     MaxAckRetries = 10,
     UndergroundZ = -5000,
+    MoveWatch = 30,         -- segundos vigiando o movimento depois que o personagem chega
 }
 
 local PLAYER_CLASS = "BP_PlayerCharacter"
@@ -97,12 +98,25 @@ local function Role(pc)
     return ok and r or nil
 end
 
+-- O jogo desliga o movimento de proposito nestes casos; ai o mod nao mexe.
+local function MayWalk(pawn)
+    for _, flag in ipairs({ "PlayerDead?", "Sitting?" }) do
+        local ok, on = pcall(function() return pawn[flag] end)
+        if ok and on == true then return false end
+    end
+    local ok, parent = pcall(function() return pawn:GetAttachParentActor() end)
+    return not (ok and Valid(parent))   -- preso a um veiculo, por exemplo
+end
+
+-- Devolve true se precisou religar.
 local function FixMovement(pawn)
     local move = Obj(pawn, "CharacterMovement")
-    if move and move.MovementMode == 0 then
+    if move and move.MovementMode == 0 and MayWalk(pawn) then
         move:SetMovementMode(1, 0)
         Log("Movimento estava desligado; religado")
+        return true
     end
+    return false
 end
 
 local function Movement(pawn)
@@ -212,11 +226,15 @@ local function CheckRemote(pc, hostPawn)
     if IsPlayerCharacter(pawn) then
         if not Same(st.ready, pawn) then
             st.ready, st.had, st.attempts, st.acks, st.acked = pawn, true, 0, 0, false
+            st.readyAt = now
             PrepareForNetwork(pawn)
         end
         st.lost = nil
         Try("Controle", function() EnsureControl(pc, pawn) end)
         Try("Movimento suave", function() TrustMovement(pc, pawn) end)
+        if now - st.readyAt < Config.MoveWatch then
+            Try("Movimento", function() FixMovement(pawn) end)
+        end
         -- o cliente confirma quando recebeu o personagem; se nao, avisa de novo
         if not st.acked then
             if Same(Obj(pc, "AcknowledgedPawn"), pawn) then
@@ -308,6 +326,13 @@ local function EnsureInputMapping()
     end
 end
 
+-- Religa aqui e avisa o host pela funcao do proprio jogo, para os dois concordarem.
+local function FixClientMovement(pawn)
+    if FixMovement(pawn) then
+        Try("Svr_SetMovement", function() pawn:Svr_SetMovement(1, false) end)
+    end
+end
+
 local function PrepareClient(pc, pawn)
     Log("Personagem chegou: " .. Name(pawn))
     Try("ResetIgnoreInputFlags", function() pc:ResetIgnoreInputFlags() end)
@@ -318,7 +343,7 @@ local function PrepareClient(pc, pawn)
         lib:SetInputMode_GameOnly(pc, false)
         pc.bShowMouseCursor = false
     end)
-    Try("Movimento", function() FixMovement(pawn) end)
+    Try("Movimento", function() FixClientMovement(pawn) end)
     Try("Camera", function()
         if not Same(pc:GetViewTarget(), pawn) then
             pc:SetViewTargetWithBlend(pawn, 0, 0, 0, false)
@@ -339,8 +364,12 @@ local function ClientTick(pc)
 
     if Client.pawn ~= Addr(pawn) then
         Client.pawn, Client.since, Client.restarts, Client.done = Addr(pawn), now, 0, false
+        Client.arrived, Client.roleChecked = now, false
         PrepareClient(pc, pawn)
         return
+    end
+    if now - Client.arrived < Config.MoveWatch then
+        Try("Movimento", function() FixClientMovement(pawn) end)
     end
     if Client.done then
         -- Rede de seguranca: se o host ainda mandar como espectador, assume o controle aqui.
