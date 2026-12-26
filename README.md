@@ -52,6 +52,8 @@ Junte o `UE4SS.log` do **host** e o de **quem entrou**, antes de reabrir o jogo.
 | Cliente: `PRONTO` | Personagem recebido e controles ligados |
 | Cliente: `esperando o host mandar` | Ainda conectando, ou conectado sem personagem. Se voltar ao menu em uns 20 s, o host não respondeu |
 
+**`Fatal Error: PS scan timed out`:** o `UE4SS.dll` é de uma versão antiga. O certo tem cerca de 20 MB (v4.0.0). Feche o jogo e instale este pacote de novo.
+
 **Janela do UE4SS toda branca:** em `UE4SS-settings.ini`, deixe `GraphicsAPI = dx11` e reabra o jogo.
 
 ## O que mudou da v4.12
