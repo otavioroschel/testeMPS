@@ -1,8 +1,8 @@
-# SurrounDead MP Fix v6.6
+# SurrounDead MP Fix v6.7
 
 Correção não oficial para jogar SurrounDead com amigos. Todo mundo instala **o mesmo pacote**: o mod descobre sozinho se o PC está hospedando ou entrando.
 
-> O jogo ainda não tem co-op oficial. Inventário, zumbis, veículos, morte e save podem falhar para quem entra. **Faça cópia do save antes.** A v6.1 foi confirmada em partida real (corrida, golpe e barra do zumbi); a v6.6 ainda precisa ser confirmada.
+> O jogo ainda não tem co-op oficial. Inventário, zumbis, veículos, morte e save podem falhar para quem entra. **Faça cópia do save antes.** A v6.1 foi confirmada em partida real (corrida, golpe e barra do zumbi); a v6.7 ainda precisa ser confirmada.
 
 ## Instalar e atualizar (um arquivo só)
 
@@ -59,8 +59,9 @@ Junte o `UE4SS.log` do **host** e o de **quem entrou**, antes de reabrir o jogo.
 
 **Janela do UE4SS toda branca:** em `UE4SS-settings.ini`, deixe `GraphicsAPI = dx11` e reabra o jogo.
 
-## v6.6 (em teste: mira)
+## v6.6 e v6.7 (em teste: mira e tremida)
 
+- A tela do host não treme mais quando quem apanha é um amigo.
 - Quando um amigo morre, a mira do host não muda mais de direção.
 
 ## v6.5 (em teste: corpo do zumbi e saque, segunda tentativa)

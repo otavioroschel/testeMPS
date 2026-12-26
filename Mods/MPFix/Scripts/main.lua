@@ -1,4 +1,4 @@
--- MPFix v6.6 - SurrounDead (UE 5.6)
+-- MPFix v6.7 - SurrounDead (UE 5.6)
 -- Baseado no SurrounDead-MP-Fix de Seebrasse345 (MIT).
 -- O MESMO arquivo serve para o host e para quem entra: o papel e detectado sozinho.
 --
@@ -6,7 +6,7 @@
 -- jogo (o nome exposto e K2_GetPawn). O mod nunca via o personagem que criava e
 -- fazia outro a cada 9 segundos.
 
-local VERSION = "6.6"
+local VERSION = "6.7"
 
 local Config = {
     LoopMs = 1000,          -- intervalo da checagem
@@ -407,7 +407,27 @@ local JIG = "/Game/JigSInventory/Jigsaw/Components/BP_JigComponent.BP_JigCompone
 local MELEE = "/Game/Inventory/Items/Pickups/Weapons/Melee/BP_MeleePickup.BP_MeleePickup_C:"
 local Hits = { lines = 0 }
 
+-- Host: o jogo treme a camera do jogador numero 1 (o host) quando QUALQUER um apanha.
+-- Se quem apanhou foi outro, para a tremida no mesmo quadro.
+local Shake = { mine = -10, lines = 0 }
+local function OnHurt(self)
+    if lastRole ~= "host" or not Valid(Hits.pc) then return end
+    local pawn = self:get()
+    if not IsPlayerCharacter(pawn) then return end
+    if Same(pawn, Hits.me) then Shake.mine = os.clock(); return end
+    if os.clock() - Shake.mine < 0.4 then return end          -- voce tambem apanhou: essa e sua
+    local cam = Obj(Hits.pc, "PlayerCameraManager")
+    if not cam then return end
+    cam:StopAllCameraShakes(true)
+    if Shake.lines < 1 then Shake.lines = 1; Log("Tremida da tela cortada: quem apanhou foi outro jogador") end
+end
+
 local function HookFight(role)
+    if role == "host" then
+        for _, fn in ipairs({ "ReceiveAnyDamage", "Client_HitEffects", "Client_CameraShake" }) do
+            HookGame("/Game/Blueprints/BP_PlayerCharacter.BP_PlayerCharacter_C:" .. fn, "tremida " .. fn, OnHurt)
+        end
+    end
     HookGame("/Game/AI/Zombies/BP_MasterZombie.BP_MasterZombie_C:AIHealthBarInfo", "zumbi na mira", function(self)
         if lastRole ~= "cliente" then return end
         local key = Addr(self:get())
@@ -1360,7 +1380,7 @@ local function QuickGuard()
             for _, pc in ipairs(remote) do pawns[#pawns + 1] = PawnOf(pc) end
             Try("Acessorios", function() ShareFit(pawns, remote) end)
         end
-        Hits.me = Me.char
+        Hits.me, Hits.pc = Me.char, Me.pc
     end
 end
 
