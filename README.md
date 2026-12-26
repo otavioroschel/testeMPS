@@ -1,8 +1,8 @@
-# SurrounDead MP Fix v6.9
+# SurrounDead MP Fix v7.0
 
 Correção não oficial para jogar SurrounDead com amigos. Todo mundo instala **o mesmo pacote**: o mod descobre sozinho se o PC está hospedando ou entrando.
 
-> O jogo ainda não tem co-op oficial. Inventário, zumbis, veículos, morte e save podem falhar para quem entra. **Faça cópia do save antes.** A v6.1 foi confirmada em partida real (corrida, golpe e barra do zumbi); a v6.9 ainda precisa ser confirmada.
+> O jogo ainda não tem co-op oficial. Inventário, zumbis, veículos, morte e save podem falhar para quem entra. **Faça cópia do save antes.** A v6.1 foi confirmada em partida real (corrida, golpe e barra do zumbi); a v7.0 ainda precisa ser confirmada.
 
 ## Instalar e atualizar (um arquivo só)
 
@@ -58,6 +58,11 @@ Junte o `UE4SS.log` do **host** e o de **quem entrou**, antes de reabrir o jogo.
 **`Fatal Error: PS scan timed out`:** o `UE4SS.dll` é de uma versão antiga. O certo tem cerca de 20 MB (v4.0.0). Feche o jogo e instale este pacote de novo.
 
 **Janela do UE4SS toda branca:** em `UE4SS-settings.ini`, deixe `GraphicsAPI = dx11` e reabra o jogo.
+
+## v7.0 (em teste: host renascer sem derrubar os amigos)
+
+- O botão de renascer do jogo tirava o boneco de todo mundo, até de quem estava vivo e longe. Com amigos na partida ele fica desligado, e o host renasce sozinho em 5 segundos (na cama; sem cama, no ponto do jogo mais perto).
+- Se um amigo vivo perder o boneco, ele volta em 3 segundos onde estava, com os itens guardados.
 
 ## v6.9 (em teste: cama, saco de dormir e itens criados)
 

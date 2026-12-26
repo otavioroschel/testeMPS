@@ -1,4 +1,4 @@
--- MPFix v6.9 - SurrounDead (UE 5.6)
+-- MPFix v7.0 - SurrounDead (UE 5.6)
 -- Baseado no SurrounDead-MP-Fix de Seebrasse345 (MIT).
 -- O MESMO arquivo serve para o host e para quem entra: o papel e detectado sozinho.
 --
@@ -6,13 +6,15 @@
 -- jogo (o nome exposto e K2_GetPawn). O mod nunca via o personagem que criava e
 -- fazia outro a cada 9 segundos.
 
-local VERSION = "6.9"
+local VERSION = "7.0"
 
 local Config = {
     LoopMs = 1000,          -- intervalo da checagem
     JoinGrace = 4,          -- segundos ate criar o personagem de quem entrou
     RetryEvery = 10,        -- segundos entre tentativas
     MaxAttempts = 5,        -- depois disso para (F6 no host libera de novo)
+    HostRespawnDelay = 5,
+    VanishGrace = 3,         -- amigo vivo que perdeu o boneco volta depois disto
     DeathGrace = 20,        -- personagem sumiu sem sinal de morte: espera antes de agir
     RespawnDelay = 5,       -- segundos ate quem morreu voltar ao lado do host
     MaxClientRestarts = 5,
@@ -1383,8 +1385,8 @@ local function GiveCharacter(pc, st, hostPawn)
     local pawn = st.spawned
     if not Valid(pawn) then
         pawn = Try("SpawnActor", function()
-            local where = st.deadAt and RespawnPoint(hostPawn, hostPawn:K2_GetActorLocation(), pc, Me.pc) or SpawnPoint(hostPawn, st.attempts)
-            local list = not st.had and not st.returned and LoadItems(Addr(pc)) or nil
+            local where = st.vanished and { X = st.loc.X, Y = st.loc.Y, Z = st.loc.Z + 20 } or st.deadAt and RespawnPoint(hostPawn, hostPawn:K2_GetActorLocation(), pc, Me.pc) or SpawnPoint(hostPawn, st.attempts)
+            local list = (st.vanished or not st.had and not st.returned) and LoadItems(Addr(pc)) or nil
             if list then
                 st.returned = true                      -- uma vez por entrada
                 local new = SpawnWithKit(hostPawn, where, true)
@@ -1452,7 +1454,11 @@ local function CheckRemote(pc, hostPawn)
             st.readyAt = now
             PrepareForNetwork(pawn)
         end
-        st.lost = nil
+        st.lost, st.vanished = nil, nil
+        Try("Onde esta", function()                    -- ultimo lugar com os pes no chao
+            local l = pawn:K2_GetActorLocation()
+            if pawn.CharacterMovement.MovementMode == 1 and l.Z >= Config.UndergroundZ then st.loc = { X = l.X, Y = l.Y, Z = l.Z } end
+        end)
         Try("Controle", function() EnsureControl(pc, pawn) end)
         Try("Movimento suave", function() TrustMovement(pc, pawn) end)
         if now - st.readyAt < Config.MoveWatch then
@@ -1503,7 +1509,12 @@ local function CheckRemote(pc, hostPawn)
     elseif st.had then
         if Valid(st.spawned) and IsDead(st.spawned) then st.spawned = nil end
         st.lost = st.lost or now
-        if now - st.lost < Config.DeathGrace then return end
+        if now - st.lost < (st.loc and Config.VanishGrace or Config.DeathGrace) then return end
+        if st.loc and not st.vanished then
+            st.vanished, st.attempts = true, 0
+            Log(Name(pc) .. " estava vivo e perdeu o boneco; volta onde estava, com os itens guardados")
+            if Valid(st.ready) and not IsDead(st.ready) then st.spawned = st.ready end   -- o corpo ainda existe: e so devolver
+        end
     elseif now - st.seen < Config.JoinGrace then
         return
     end
@@ -1648,6 +1659,7 @@ local function QuickGuard()
     if lastRole ~= "host" then return end
     Try("Nascer", WatchFresh)
     if not Me.pc or not Valid(Me.pc) or not next(Players) then return end
+    if Me.safe then Try("Tela de morte", function() Me.safe(Me.pc) end) end
     if not Valid(PawnOf(Me.pc)) and Valid(Me.char) and not IsDead(Me.char) then
         local _, remote = Controllers()
         KeepHostBody(Me.pc, remote)
@@ -1678,7 +1690,37 @@ local function HostRespawn(pc)
     CloseDeathScreens()
     GameInput(pc)
     Release(pc, new)
-    Log("Host renasceu pelo F6")
+    Log("Host renasceu")
+end
+
+-- O botao de renascer do jogo apaga o boneco de TODO MUNDO, nao so o de quem morreu: o amigo
+-- vivo, longe dali, ficava caindo para sempre. Com amigos na partida os dois botoes ficam
+-- desligados e o mod renasce o host sozinho (cama; se nao tiver, ponto do jogo mais perto).
+local function SafeRespawn(pc)
+    local pawn = PawnOf(pc)
+    if not Valid(Me.char) or not IsDead(Me.char) or (IsPlayerCharacter(pawn) and not IsDead(pawn)) then Me.screen = nil; return end
+    local screen
+    for _, w in ipairs(FindAllOf("RespawnScreen_C") or {}) do
+        if Valid(w) and w:IsInViewport() then screen = w end
+    end
+    if not screen then return end
+    local st = Me.screen
+    if not st or st.key ~= Addr(Me.char) then
+        st = { key = Addr(Me.char), at = os.clock(), tries = 0 }
+        Me.screen = st
+        Log("Voce morreu; o mod renasce voce em " .. Config.HostRespawnDelay .. " s (o botao do jogo tiraria os amigos do boneco)")
+    end
+    local mine = st.tries < 4                          -- se o mod nao conseguir, devolve os botoes
+    if st.mine ~= mine then
+        st.mine = mine
+        for _, name in ipairs({ "RespawnRandomButton", "RespawnSpawnPointButton" }) do
+            pcall(function() screen[name]:SetIsEnabled(not mine) end)
+        end
+    end
+    if mine and os.clock() - st.at >= Config.HostRespawnDelay + st.tries * 2 then
+        st.tries = st.tries + 1
+        Try("Renascer", function() HostRespawn(pc) end)
+    end
 end
 
 -- As armas nascem so no PC do host. Marcando o modelo de cada uma como objeto de rede,
@@ -1780,6 +1822,7 @@ local function HostTick(localPC, remote)
     Try("Personagem do host", function() KeepHostBody(localPC, remote) end)
     Try("Mortes", function() WatchDeaths(localPC) end)
     Me.pc = localPC
+    Me.safe = #remote > 0 and SafeRespawn or nil
     if #remote > 0 and Valid(Me.char) and IsDead(Me.char) and not (Valid(PawnOf(localPC)) and not IsDead(PawnOf(localPC))) then
         Try("Mouse na morte", function() DeathMouse(localPC) end)
     end
