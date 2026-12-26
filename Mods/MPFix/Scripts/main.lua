@@ -1,4 +1,4 @@
--- MPFix v5.0 - SurrounDead (UE 5.6)
+-- MPFix v5.1 - SurrounDead (UE 5.6)
 -- Baseado no SurrounDead-MP-Fix de Seebrasse345 (MIT).
 -- O MESMO arquivo serve para o host e para quem entra: o papel e detectado sozinho.
 --
@@ -6,7 +6,7 @@
 -- jogo (o nome exposto e K2_GetPawn). O mod nunca via o personagem que criava e
 -- fazia outro a cada 9 segundos.
 
-local VERSION = "5.0"
+local VERSION = "5.1"
 
 local Config = {
     LoopMs = 1000,          -- intervalo da checagem
@@ -105,6 +105,15 @@ local function FixMovement(pawn)
     end
 end
 
+local function Movement(pawn)
+    local ok, r = pcall(function()
+        local m = Obj(pawn, "CharacterMovement")
+        return string.format("papel=%s remoto=%s modo=%s velocidade=%s", tostring(pawn.Role),
+            tostring(pawn.RemoteRole), tostring(m and m.MovementMode), tostring(m and m.MaxWalkSpeed))
+    end)
+    return "Movimento: " .. tostring(r)
+end
+
 ------------------------------------------------------------------ HOST
 local Players = {}   -- por endereco do controller
 
@@ -116,7 +125,11 @@ local function SpawnPoint(hostPawn, attempt)
 end
 
 local function PrepareForNetwork(pawn)
-    Try("SetReplicates", function() pawn:SetReplicates(true) end)
+    -- SetReplicates rebaixa o papel de rede para "simulado" (quem recebe so assiste).
+    -- Por isso so roda se faltar, e EnsureControl acerta o papel depois.
+    Try("SetReplicates", function()
+        if not pawn.bReplicates then pawn:SetReplicates(true) end
+    end)
     Try("SetReplicateMovement", function() pawn:SetReplicateMovement(true) end)
     Try("SetNetDormancy", function() pawn:SetNetDormancy(0) end)
     Try("Relevancia", function()
@@ -126,6 +139,18 @@ local function PrepareForNetwork(pawn)
     Try("Visivel", function() pawn:SetActorHiddenInGame(false) end)
     Try("Movimento", function() FixMovement(pawn) end)
     Try("ForceNetUpdate", function() pawn:ForceNetUpdate() end)
+end
+
+-- 2 = AutonomousProxy: sem isso o dono ve o personagem, mas nao consegue andar.
+local ROLE_OWNER = 2
+
+local function EnsureControl(pc, pawn)
+    if pawn.RemoteRole ~= ROLE_OWNER then
+        local old = pawn.RemoteRole
+        pawn.RemoteRole = ROLE_OWNER
+        pawn:ForceNetUpdate()
+        Log("Controle liberado para " .. Name(pc) .. " (papel " .. tostring(old) .. " -> 2)")
+    end
 end
 
 local function GiveCharacter(pc, st, hostPawn)
@@ -176,6 +201,7 @@ local function CheckRemote(pc, hostPawn)
             PrepareForNetwork(pawn)
         end
         st.lost = nil
+        Try("Controle", function() EnsureControl(pc, pawn) end)
         -- o cliente confirma quando recebeu o personagem; se nao, avisa de novo
         if not st.acked then
             if Same(Obj(pc, "AcknowledgedPawn"), pawn) then
@@ -301,7 +327,21 @@ local function ClientTick(pc)
         PrepareClient(pc, pawn)
         return
     end
-    if Client.done or now - Client.since < 2 then return end
+    if Client.done then
+        -- Rede de seguranca: se o host ainda mandar como espectador, assume o controle aqui.
+        if not Client.roleChecked and now - Client.since > 6 then
+            Client.roleChecked = true
+            Try("Papel", function()
+                if pawn:GetLocalRole() == 1 then
+                    pawn.Role = ROLE_OWNER
+                    Log("O host mandou como espectador (atualize o mod nele). Controle assumido neste PC")
+                end
+                Log(Movement(pawn))
+            end)
+        end
+        return
+    end
+    if now - Client.since < 2 then return end
 
     -- Sem confirmacao ou sem InputComponent o motor nunca ligou os controles.
     local acked, input = Same(Obj(pc, "AcknowledgedPawn"), pawn), Obj(pawn, "InputComponent")
@@ -346,6 +386,7 @@ local function Info()
     for _, r in ipairs(remote) do all[#all + 1] = r end
     for _, c in ipairs(all) do
         Log("  " .. Name(c) .. " -> " .. Name(PawnOf(c)) .. " | confirmado: " .. Name(Obj(c, "AcknowledgedPawn")))
+        if Valid(PawnOf(c)) then Log("    " .. Movement(PawnOf(c))) end
     end
 end
 

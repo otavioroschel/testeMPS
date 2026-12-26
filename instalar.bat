@@ -1,8 +1,8 @@
 @echo off
 setlocal
-title SurrounDead MP Fix v5.0
+title SurrounDead MP Fix v5.1
 echo ==========================================
-echo  SurrounDead MP Fix v5.0
+echo  SurrounDead MP Fix v5.1
 echo  Serve para quem HOSPEDA e para quem ENTRA
 echo ==========================================
 echo.
