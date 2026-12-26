@@ -1,8 +1,8 @@
-# SurrounDead MP Fix v5.1
+# SurrounDead MP Fix v5.2
 
 Correção não oficial para jogar SurrounDead com amigos. Todo mundo instala **o mesmo pacote**: o mod descobre sozinho se o PC está hospedando ou entrando.
 
-> O jogo ainda não tem co-op oficial. Inventário, zumbis, veículos, morte e save podem falhar para quem entra. **Faça cópia do save antes.** A v5.1 passou em testes simulados, mas precisa ser confirmada em partida real.
+> O jogo ainda não tem co-op oficial. Inventário, zumbis, veículos, morte e save podem falhar para quem entra. **Faça cópia do save antes.** A v5.2 passou em testes simulados, mas precisa ser confirmada em partida real.
 
 ## Primeira vez (todos)
 
@@ -64,6 +64,10 @@ Junte o `UE4SS.log` do **host** e o de **quem entrou**, antes de reabrir o jogo.
 **`Fatal Error: PS scan timed out`:** o `UE4SS.dll` é de uma versão antiga. O certo tem cerca de 20 MB (v4.0.0). Feche o jogo e instale este pacote de novo.
 
 **Janela do UE4SS toda branca:** em `UE4SS-settings.ini`, deixe `GraphicsAPI = dx11` e reabra o jogo.
+
+## v5.2
+
+- Quem entrava dava "teleporte" ao andar, porque o host corrigia a posição o tempo todo. Agora o host aceita a posição que o PC do jogador informa. **O host precisa atualizar.** Use só com amigos: isso desliga a checagem de movimento.
 
 ## v5.1
 

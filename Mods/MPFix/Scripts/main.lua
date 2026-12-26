@@ -1,4 +1,4 @@
--- MPFix v5.1 - SurrounDead (UE 5.6)
+-- MPFix v5.2 - SurrounDead (UE 5.6)
 -- Baseado no SurrounDead-MP-Fix de Seebrasse345 (MIT).
 -- O MESMO arquivo serve para o host e para quem entra: o papel e detectado sozinho.
 --
@@ -6,7 +6,7 @@
 -- jogo (o nome exposto e K2_GetPawn). O mod nunca via o personagem que criava e
 -- fazia outro a cada 9 segundos.
 
-local VERSION = "5.1"
+local VERSION = "5.2"
 
 local Config = {
     LoopMs = 1000,          -- intervalo da checagem
@@ -153,6 +153,20 @@ local function EnsureControl(pc, pawn)
     end
 end
 
+-- O host recalcula cada passo do amigo e, se der diferente (a velocidade muda por
+-- arma, peso, corrida...), puxa ele de volta: e o "teleporte" ao andar.
+-- Entre amigos, o host pode aceitar a posicao que o PC do dono informa.
+local function TrustMovement(pc, pawn)
+    local move = Obj(pawn, "CharacterMovement")
+    if not move then return end
+    if move.bIgnoreClientMovementErrorChecksAndCorrection ~= true
+        or move.bServerAcceptClientAuthoritativePosition ~= true then
+        move.bIgnoreClientMovementErrorChecksAndCorrection = true
+        move.bServerAcceptClientAuthoritativePosition = true
+        Log("Movimento suave ligado para " .. Name(pc) .. " | " .. Movement(pawn))
+    end
+end
+
 local function GiveCharacter(pc, st, hostPawn)
     st.attempts = st.attempts + 1
     st.lastAttempt = os.clock()
@@ -202,6 +216,7 @@ local function CheckRemote(pc, hostPawn)
         end
         st.lost = nil
         Try("Controle", function() EnsureControl(pc, pawn) end)
+        Try("Movimento suave", function() TrustMovement(pc, pawn) end)
         -- o cliente confirma quando recebeu o personagem; se nao, avisa de novo
         if not st.acked then
             if Same(Obj(pc, "AcknowledgedPawn"), pawn) then
