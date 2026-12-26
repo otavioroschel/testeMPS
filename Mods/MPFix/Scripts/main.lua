@@ -1,4 +1,4 @@
--- MPFix v5.3 - SurrounDead (UE 5.6)
+-- MPFix v5.4 - SurrounDead (UE 5.6)
 -- Baseado no SurrounDead-MP-Fix de Seebrasse345 (MIT).
 -- O MESMO arquivo serve para o host e para quem entra: o papel e detectado sozinho.
 --
@@ -6,7 +6,7 @@
 -- jogo (o nome exposto e K2_GetPawn). O mod nunca via o personagem que criava e
 -- fazia outro a cada 9 segundos.
 
-local VERSION = "5.3"
+local VERSION = "5.4"
 
 local Config = {
     LoopMs = 1000,          -- intervalo da checagem
@@ -353,6 +353,7 @@ local function PrepareClient(pc, pawn)
 end
 
 local function ClientTick(pc)
+    Client.pc = pc
     local now, pawn = os.clock(), PawnOf(pc)
     if not IsPlayerCharacter(pawn) then
         if not Client.lastWait or now - Client.lastWait > 10 then
@@ -405,8 +406,80 @@ local function ClientTick(pc)
     end
 end
 
------------------------------------------------------------------- LOOP
+------------------------------------------------------------------ TRAVADINHAS
+-- So em quem entra. Mede, quadro a quadro, se o boneco andou o que a velocidade
+-- manda, e compara o jogo com e sem a juncao de passos de rede do motor
+-- (p.NetEnableMoveCombining). No fim fica com o que travou menos.
 local lastRole = nil
+local function lastRoleIsClient() return lastRole == "cliente" end
+local COMBINE = "p.NetEnableMoveCombining"
+local Probe = { order = { 1, 0, 1, 0 }, need = 10, maxLines = 25 }
+
+local function SetCombining(pc, value)
+    KSL():ExecuteConsoleCommand(pc, COMBINE .. " " .. value, pc)
+    return KSL():GetConsoleVariableIntValue(COMBINE)
+end
+
+local function ProbeReset()
+    Probe.phase, Probe.lines, Probe.last, Probe.done = 0, 0, nil, false
+    Probe.sum = { [0] = { t = 0, bad = 0 }, [1] = { t = 0, bad = 0 } }
+end
+ProbeReset()
+
+local function ProbeNext(pc)
+    Probe.phase, Probe.t, Probe.last = Probe.phase + 1, 0, nil
+    local value = Probe.order[Probe.phase]
+    if value then
+        Log(string.format("Medicao %d/%d: juncao=%d (motor respondeu %s). Continue correndo",
+            Probe.phase, #Probe.order, value, tostring(SetCombining(pc, value))))
+        return
+    end
+    Probe.done = true
+    local on, off = Probe.sum[1], Probe.sum[0]
+    local a, b = on.bad / on.t, off.bad / off.t
+    local keep = (b < a * 0.6) and 0 or 1
+    SetCombining(pc, keep)
+    Log(string.format("RESULTADO: com juncao %.2f travadas/s | sem juncao %.2f travadas/s | ficou %s",
+        a, b, keep == 0 and "SEM juncao" or "COM juncao (padrao)"))
+end
+
+local function ProbeFrame()
+    if Probe.done or lastRoleIsClient() ~= true or not Client.done then return end
+    if os.clock() - (Client.arrived or 0) < Config.MoveWatch then return end
+    local pc = Client.pc
+    local pawn = Valid(pc) and PawnOf(pc) or nil
+    if not IsPlayerCharacter(pawn) then Probe.last = nil; return end
+    if Probe.phase == 0 then ProbeNext(pc) end
+
+    local move = Obj(pawn, "CharacterMovement")
+    if not move then return end
+    local dt = StaticFindObject("/Script/Engine.Default__GameplayStatics"):GetWorldDeltaSeconds(pawn)
+    local loc, vel = pawn:K2_GetActorLocation(), pawn:GetVelocity()
+    local now = { x = loc.X, y = loc.Y, z = loc.Z, vx = vel.X, vy = vel.Y,
+        mode = move.MovementMode, max = move.MaxWalkSpeed }
+    now.v = math.sqrt(now.vx ^ 2 + now.vy ^ 2)
+    local old = Probe.last
+    Probe.last = now
+    -- so conta correndo de verdade, dois quadros seguidos
+    if not old or old.v < 200 or dt <= 0 or dt > 0.1 then return end
+
+    local dx, dy = now.x - old.x, now.y - old.y
+    local along = (dx * old.vx + dy * old.vy) / old.v       -- quanto avancou
+    local ratio = along / (old.v * dt)                      -- 1.0 = normal
+    local sum = Probe.sum[Probe.order[Probe.phase]]
+    Probe.t, sum.t = Probe.t + dt, sum.t + dt
+    if ratio < 0.5 or ratio > 1.7 then
+        sum.bad = sum.bad + 1
+        if Probe.lines < Probe.maxLines then
+            Probe.lines = Probe.lines + 1
+            Log(string.format("travada: andou %.2fx do normal | dt=%.1fms vel %.0f->%.0f max %.0f->%.0f modo %s->%s dz=%.1f",
+                ratio, dt * 1000, old.v, now.v, old.max, now.max, tostring(old.mode), tostring(now.mode), now.z - old.z))
+        end
+    end
+    if Probe.t >= Probe.need then ProbeNext(pc) end
+end
+
+------------------------------------------------------------------ LOOP
 
 local function Tick()
     local pc, remote = Controllers()
@@ -415,6 +488,7 @@ local function Tick()
     if role ~= lastRole then
         lastRole, Players, Client = role, {}, { restarts = 0 }
         Log("Papel neste PC: " .. tostring(role))
+        ProbeReset()
     end
     if role == "host" then HostTick(pc, remote)
     elseif role == "cliente" then ClientTick(pc) end
@@ -465,6 +539,13 @@ else
             ExecuteInGameThread(function() SafeTick(); busy = false end)
         end
         return false
+    end)
+end
+
+if LoopInGameThreadAfterFrames and EngineTickAvailable ~= false then
+    LoopInGameThreadAfterFrames(1, function()
+        local ok, err = pcall(ProbeFrame)
+        if not ok then Probe.done = true; Log("ERRO na medicao (desligada): " .. tostring(err)) end
     end)
 end
 
