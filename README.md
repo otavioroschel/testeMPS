@@ -50,7 +50,9 @@ Junte o `UE4SS.log` do **host** e o de **quem entrou**, antes de reabrir o jogo.
 | Host: `CONFIRMADO` | O PC do amigo recebeu o personagem |
 | Host: `nao confirmou o personagem` | Criado no host, mas não chegou ao amigo |
 | Cliente: `PRONTO` | Personagem recebido e controles ligados |
-| Cliente: `esperando o host mandar` | Conectou, mas ainda está sem personagem |
+| Cliente: `esperando o host mandar` | Ainda conectando, ou conectado sem personagem. Se voltar ao menu em uns 20 s, o host não respondeu |
+
+**Janela do UE4SS toda branca:** em `UE4SS-settings.ini`, deixe `GraphicsAPI = dx11` e reabra o jogo.
 
 ## O que mudou da v4.12
 

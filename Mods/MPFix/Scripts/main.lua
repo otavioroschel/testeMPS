@@ -291,7 +291,7 @@ local function ClientTick(pc)
     if not IsPlayerCharacter(pawn) then
         if not Client.lastWait or now - Client.lastWait > 10 then
             Client.lastWait = now
-            Log("Conectado, esperando o host mandar o personagem. Pawn atual: " .. Name(pawn))
+            Log("Conectando ou esperando o host mandar o personagem. Pawn atual: " .. Name(pawn))
         end
         return
     end
