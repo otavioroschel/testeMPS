@@ -1,4 +1,4 @@
--- MPFix v6.2 - SurrounDead (UE 5.6)
+-- MPFix v6.3 - SurrounDead (UE 5.6)
 -- Baseado no SurrounDead-MP-Fix de Seebrasse345 (MIT).
 -- O MESMO arquivo serve para o host e para quem entra: o papel e detectado sozinho.
 --
@@ -6,7 +6,7 @@
 -- jogo (o nome exposto e K2_GetPawn). O mod nunca via o personagem que criava e
 -- fazia outro a cada 9 segundos.
 
-local VERSION = "6.2"
+local VERSION = "6.3"
 
 local Config = {
     LoopMs = 1000,          -- intervalo da checagem
@@ -366,6 +366,91 @@ local function HookFight(role)
     end
 end
 
+------------------------------------------------------------------ ACESSORIOS
+-- Oculos, mascara, chapeu, mochila: presos ao boneco com um ajuste de posicao que so o
+-- host faz certo. Ele manda o encaixe de cada tipo, e o PC do amigo confere e corrige.
+-- "classe|parte|soquete|x,y,z|inclina,gira,rola|sx,sy,sz"
+local MAIL_FIT = "MPFIXA|"
+local Fit = { lines = 0, same = {} }
+
+local function Worn(pawn, each)
+    local list = {}
+    pawn:GetAttachedActors(list, true, false)
+    for _, item in ipairs(list) do
+        local a = item
+        pcall(function() a = item:get() end)
+        local class = Valid(a) and a:GetClass():GetFullName() or ""
+        if class:find("/Equipment/", 1, true) then
+            local root = a:K2_GetRootComponent()
+            local parent = Valid(root) and root:GetAttachParent() or nil
+            if Valid(parent) then each(class:match("([^%.]+)$"), root, parent, pawn) end
+        end
+    end
+end
+
+local function PartName(o) return o:GetFullName():match("([^%.:]+)$") end
+
+local function ShareFit(pawns, remote)
+    local sent, n = {}, 0
+    for _, pawn in ipairs(pawns) do
+        if IsPlayerCharacter(pawn) and not IsDead(pawn) then
+            Worn(pawn, function(class, root, parent)
+                if sent[class] or n >= 20 then return end
+                sent[class], n = true, n + 1
+                local l, r, k = root.RelativeLocation, root.RelativeRotation, root.RelativeScale3D
+                local text = string.format("%s%s|%s|%s|%.2f,%.2f,%.2f|%.2f,%.2f,%.2f|%.3f,%.3f,%.3f", MAIL_FIT, class, PartName(parent),
+                    root:GetAttachSocketName():ToString(), l.X, l.Y, l.Z, r.Pitch, r.Yaw, r.Roll, k.X, k.Y, k.Z)
+                for _, pc in ipairs(remote) do pc:ClientMessage(text, FName("Event"), 0.0) end
+            end)
+        end
+    end
+end
+
+local function Trio(text)
+    local a, b, c = text:match("^([^,]+),([^,]+),([^,]+)$")
+    return tonumber(a), tonumber(b), tonumber(c)
+end
+local function Turn(a, b) return math.abs((a - b + 180) % 360 - 180) end
+
+local function ApplyFit(text)
+    local class, part, socket, loc, rot, size = text:match("^([^|]+)|([^|]+)|([^|]+)|([^|]+)|([^|]+)|([^|]+)$")
+    if not class then return end
+    local x, y, z = Trio(loc)
+    local p, w, r = Trio(rot)
+    local sx, sy, sz = Trio(size)
+    if not (x and y and z and p and w and r and sx and sy and sz) then return end
+    for _, pawn in ipairs(FindAllOf("BP_PlayerCharacter_C") or {}) do
+        if IsPlayerCharacter(pawn) then
+            Worn(pawn, function(mine, root, parent)
+                if mine ~= class then return end
+                local l, t, k = root.RelativeLocation, root.RelativeRotation, root.RelativeScale3D
+                local mySocket, myPart = root:GetAttachSocketName():ToString(), PartName(parent)
+                local moved = math.max(math.abs(l.X - x), math.abs(l.Y - y), math.abs(l.Z - z))
+                local turned = math.max(Turn(t.Pitch, p), Turn(t.Yaw, w), Turn(t.Roll, r))
+                local wrongPlace = mySocket ~= socket or myPart ~= part
+                if not wrongPlace and moved < 0.2 and turned < 1 and math.abs(k.X - sx) < 0.02 then
+                    if not Fit.same[class] and Fit.lines < 15 then
+                        Fit.same[class], Fit.lines = true, Fit.lines + 1
+                        Log("Acessorio certo: " .. class .. " em " .. part .. "/" .. socket)
+                    end
+                    return
+                end
+                if Fit.lines < 15 then
+                    Fit.lines = Fit.lines + 1
+                    Log(string.format("Acessorio corrigido: %s | aqui %s/%s %.1f,%.1f,%.1f giro %.0f,%.0f,%.0f | host %s/%s %s giro %s", class,
+                        myPart, mySocket, l.X, l.Y, l.Z, t.Pitch, t.Yaw, t.Roll, part, socket, loc, rot))
+                end
+                if wrongPlace then
+                    local target = myPart == part and parent or (part == "CharacterMesh0" and Obj(pawn, "Mesh")) or Obj(pawn, part)
+                    if target then root:K2_AttachToComponent(target, FName(socket), 0, 0, 0, false) end
+                end
+                root:K2_SetRelativeLocationAndRotation({ X = x, Y = y, Z = z }, { Pitch = p, Yaw = w, Roll = r }, false, {}, true)
+                root:SetRelativeScale3D({ X = sx, Y = sy, Z = sz })
+            end)
+        end
+    end
+end
+
 local function HookMail(role)
     if Mail.role == role then return end
     Mail.role = role
@@ -408,6 +493,10 @@ local function HookMail(role)
         RegisterHook("/Script/Engine.PlayerController:ClientMessage", function(self, msg)
             local ok, err = pcall(function()
                 local text = msg:get():ToString()
+                if text:sub(1, #MAIL_FIT) == MAIL_FIT then
+                    Try("Acessorio", function() ApplyFit(text:sub(#MAIL_FIT + 1)) end)
+                    return
+                end
                 if text:sub(1, #MAIL_DOWN) ~= MAIL_DOWN then return end
                 Mail.pc = self:get()
                 ApplyZombieLife(text:sub(#MAIL_DOWN + 1))
@@ -1036,6 +1125,12 @@ local function QuickGuard()
         Herd.at = os.clock()
         local _, remote = Controllers()
         if #remote > 0 then ShareZombies(remote) end
+        if #remote > 0 and os.clock() - (Fit.at or 0) >= 3 then
+            Fit.at = os.clock()
+            local pawns = { Me.char }
+            for _, pc in ipairs(remote) do pawns[#pawns + 1] = PawnOf(pc) end
+            Try("Acessorios", function() ShareFit(pawns, remote) end)
+        end
         Hits.me = Me.char
     end
 end
