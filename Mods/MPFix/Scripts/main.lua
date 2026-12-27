@@ -1,4 +1,4 @@
--- MPFix v7.3 - SurrounDead (UE 5.6)
+-- MPFix v7.4 - SurrounDead (UE 5.6)
 -- Baseado no SurrounDead-MP-Fix de Seebrasse345 (MIT).
 -- O MESMO arquivo serve para o host e para quem entra: o papel e detectado sozinho.
 --
@@ -6,7 +6,7 @@
 -- jogo (o nome exposto e K2_GetPawn). O mod nunca via o personagem que criava e
 -- fazia outro a cada 9 segundos.
 
-local VERSION = "7.3"
+local VERSION = "7.4"
 
 local Config = {
     LoopMs = 1000,          -- intervalo da checagem
@@ -268,54 +268,66 @@ local function Body(z)
     local text = "?"
     pcall(function()
         local h = HeadHeight(z)
-        text = string.format("morto=%s saqueado=%s interage=%s/%s cabeca=%s fisica=%s corpo=%s/%s capsula=%s", tostring(z["IsDead?"]),
-            tostring(z["Looted?"]), Ask(z, "JigCanInteract", "Result"), Ask(z, "AI Can Interact?", "Can Interact"),
+        local vis = "?"
+        pcall(function() vis = tostring(z.Mesh:IsVisible()) end)
+        text = string.format("morto=%s saqueado=%s interage=%s/%s cabeca=%s fisica=%s corpo=%s/%s capsula=%s oculto=%s visivel=%s",
+            tostring(z["IsDead?"]), tostring(z["Looted?"]), Ask(z, "JigCanInteract", "Result"), Ask(z, "AI Can Interact?", "Can Interact"),
             h and string.format("%.0f", h) or "?", tostring(Fallen(z.Mesh)), tostring(z.Mesh:GetCollisionEnabled()),
-            z.Mesh:GetCollisionProfileName():ToString(), tostring(z.CapsuleComponent:GetCollisionEnabled()))
+            z.Mesh:GetCollisionProfileName():ToString(), tostring(z.CapsuleComponent:GetCollisionEnabled()),
+            tostring(z.bHidden), vis)
     end)
     return text
 end
 
--- A mira precisa encostar no corpo para o jogo oferecer o saque. O jogo limpa a colisao
--- do corpo depois da animacao de morte; por isso isto e reaplicado enquanto ele existir.
+-- O corpo do amigo e so visual: o loot ja cai no chao pelo host. Por isso nada de rodar a
+-- morte do jogo aqui (ela escondia o corpo e limpava a colisao); o corpo e deitado aqui.
 local function LetAim(z)
     pcall(function()
-        z.CapsuleComponent:SetCollisionEnabled(1)                    -- so consulta: nao segura ninguem
-        z.CapsuleComponent:SetCollisionResponseToChannel(2, 0)       -- pessoas atravessam
-        z.CapsuleComponent:SetCollisionResponseToChannel(3, 2)       -- a mira para nele
-    end)
-    pcall(function()
-        z.Mesh:SetCollisionResponseToChannel(3, 2)
+        local mesh = z.Mesh
+        mesh:SetCollisionResponseToChannel(0, 2)    -- chao e paredes: o corpo para neles
+        mesh:SetCollisionResponseToChannel(1, 2)
+        mesh:SetCollisionResponseToChannel(2, 0)    -- pessoas atravessam o corpo
+        mesh:SetCollisionResponseToChannel(3, 2)    -- a mira encosta nele
     end)
 end
 
--- Deita o corpo de verdade: perfil de ragdoll ligado e todos os ossos simulando fisica.
-local function Ragdoll(z)
-    pcall(function()
+-- Mostra o corpo (o jogo pode te-lo escondido) e religa colisao e fisica do ragdoll.
+local function Ragdoll(z, d)
+    pcall(function() if z.bHidden == true then z:SetActorHiddenInGame(false) end end)
+    pcall(function() if z:GetActorEnableCollision() ~= true then z:SetActorEnableCollision(true) end end)
+    pcall(function() z.CapsuleComponent:SetCollisionEnabled(0) end)
+    local err
+    local function step(fn)
+        local ok, e = pcall(fn)
+        if not ok and not err then err = tostring(e) end
+    end
+    step(function()
         local mesh = z.Mesh
-        if mesh:GetCollisionEnabled() ~= 3 or mesh:GetCollisionProfileName():ToString() ~= "Ragdoll" then
-            mesh:SetCollisionProfileName(FName("Ragdoll"), true)
-            mesh:SetCollisionEnabled(3)
-        end
-        mesh:SetAllBodiesSimulatePhysics(true)
-        mesh:SetSimulatePhysics(true)
+        if not mesh:IsVisible() then mesh:SetVisibility(true, true) end
+        if mesh:GetCollisionEnabled() ~= 3 then mesh:SetCollisionEnabled(3) end
     end)
     LetAim(z)
+    step(function()
+        local mesh = z.Mesh
+        if not mesh:IsAnySimulatingPhysics() then
+            mesh:SetAllBodiesSimulatePhysics(true)
+            mesh:SetSimulatePhysics(true)
+        end
+    end)
+    if err and d and not d.err then d.err = err end
+    return err == nil
 end
 
 local function KillHere(zombie)
     local key = Addr(zombie)
     if Dead.seen[key] then return end
     Dead.seen[key] = true
-    local d = { a = zombie, key = key, at = os.clock(), step = 0, how = "" }
-    -- o aviso de morte chega antes; com ele ligado a funcao do jogo nao faz nada
-    zombie["IsDead?"] = false
-    if not pcall(function() zombie:Death(nil, false) end) then d.how = d.how .. " morte-falhou" end
+    local d = { a = zombie, key = key, at = os.clock(), step = 0, how = "", next = 0 }
     zombie["IsDead?"] = true
-    if not pcall(function() zombie.Mesh:GetAnimInstance():DeathState(true) end) then d.how = d.how .. " animacao-falhou" end
     pcall(function() zombie.CharacterMovement:DisableMovement() end)
-    Try("Corpo no chao", function() Ragdoll(zombie) end)
+    Ragdoll(zombie, d)
     Dead.list[#Dead.list + 1] = d
+    if #Dead.list > 80 then table.remove(Dead.list, 1) end
 end
 
 local function Standing(z)
@@ -323,44 +335,52 @@ local function Standing(z)
     return not Fallen(z.Mesh) and (not h or h > 35)
 end
 
--- O jogo desliga colisao e fisica do corpo quando a animacao de morte acaba. Um ajuste
--- so (como era antes) era desfeito e o corpo ficava sem mira e sem saque; por isso o
--- corpo fica nesta lista por mais tempo e o ajuste e refeito varias vezes por segundo.
-local BODY_KEEP = 20   -- segundos em que o corpo do zumbi continua sendo reajustado neste PC
+-- O corpo do zumbi morto pode perder fisica/visibilidade sozinho (o jogo limpa o ator
+-- quando a animacao de morte termina). Por isso ele fica nesta lista por ate 5 minutos:
+-- nos primeiros 20 s o ajuste e refeito 10 vezes por segundo; depois, 1 vez por segundo.
+local BODY_KEEP = 300   -- segundos em que o corpo do zumbi continua sendo mantido neste PC
 
 local function WatchBodies()
     if #Dead.list == 0 then return end
     local keep, now = {}, os.clock()
     for _, d in ipairs(Dead.list) do
         local z, alive, age = d.a, Valid(d.a), now - d.at
-        if alive and age < BODY_KEEP and z["Looted?"] ~= true then
-            if Fallen(z.Mesh) then
-                LetAim(z)
-                local ok, on = pcall(function()
-                    return z.Mesh:GetCollisionEnabled() == 3 and z.Mesh:GetCollisionProfileName():ToString() == "Ragdoll"
-                end)
-                if not ok or not on then Ragdoll(z) end             -- o jogo desligou a fisica de novo: liga
-            else
-                Ragdoll(z)                                          -- ainda em pe (ou o jogo parou a fisica): deita
-            end
-            if d.step == 0 and age >= 0.3 then
-                d.step = 1
-                if Standing(z) then d.how = d.how .. " fisica" else d.how = d.how .. " jogo" end
-            elseif d.step == 1 and age >= 1.2 then
-                d.step = 2
-                if Standing(z) then                                 -- ultimo recurso: deita o corpo a forca
-                    d.how = d.how .. " deitado"
-                    pcall(function()
-                        z.Mesh.bPauseAnims = true
-                        z.Mesh:K2_AddLocalRotation({ Pitch = 0, Yaw = 0, Roll = 90 }, false, {}, true)
-                        z.Mesh:K2_AddRelativeLocation({ X = 0, Y = 0, Z = 12 }, false, {}, true)
-                    end)
+        if alive and age < BODY_KEEP then
+            if now >= (d.next or 0) then
+                d.next = now + (age < 20 and 0.1 or 1)
+                Ragdoll(z, d)                                    -- mostra, religa colisao e fisica
+                if d.step == 0 and age >= 0.3 then
+                    d.step = 1
+                    if Standing(z) then d.how = d.how .. " fisica" else d.how = d.how .. " deitado" end
+                elseif d.step == 1 and age >= 1.2 then
+                    d.step = 2
+                    if Standing(z) then                          -- ultimo recurso: deita o corpo a forca
+                        d.how = d.how .. " forcado"
+                        pcall(function()
+                            z.Mesh.bPauseAnims = true
+                            z.Mesh:K2_AddLocalRotation({ Pitch = 0, Yaw = 0, Roll = 90 }, false, {}, true)
+                            z.Mesh:K2_AddRelativeLocation({ X = 0, Y = 0, Z = 12 }, false, {}, true)
+                        end)
+                    end
+                end
+                if not d.logged and age >= 2 then
+                    d.logged = true
+                    if Dead.lines < 8 then
+                        Dead.lines = Dead.lines + 1
+                        Log("Zumbi morto neste PC (caiu por:" .. tostring(d.how) .. "): " .. Body(z)
+                            .. (d.err and (" erro=" .. tostring(d.err):sub(1, 120)) or ""))
+                    end
                 end
             end
             keep[#keep + 1] = d
-        elseif Dead.lines < 8 then
-            Dead.lines = Dead.lines + 1
-            Log("Zumbi morto neste PC (" .. (alive and "caiu por:" .. tostring(d.how) or "sumiu") .. "): " .. (alive and Body(z) or "-"))
+        else
+            if not alive then Dead.seen[d.key] = nil end     -- libera o endereco para outro zumbi
+            if Dead.lines < 12 then
+                Dead.lines = Dead.lines + 1
+                Log("Zumbi morto neste PC (" .. (alive and string.format("saiu da manutencao em %.0f s", age) or "sumiu")
+                    .. ", caiu por:" .. tostring(d.how) .. "): " .. (alive and Body(z) or "-")
+                    .. (alive and d.err and (" erro=" .. tostring(d.err):sub(1, 120)) or ""))
+            end
         end
     end
     Dead.list = keep
@@ -1856,6 +1876,9 @@ local function HookUnpossess()
     end)
 end
 
+-- Corpos que o host precisa manter visiveis (definida junto do loot dos zumbis).
+local KeepHostBodies
+
 -- Vigia leve, 20 vezes por segundo: so ve se o host ainda tem corpo.
 local function QuickGuard()
     if lastRole == "cliente" then
@@ -1882,6 +1905,7 @@ local function QuickGuard()
         Herd.at = os.clock()
         local _, remote = Controllers()
         if #remote > 0 then ShareZombies(remote) end
+        Try("Corpos do host", KeepHostBodies)
         Try("Itens criados", GiveGifts)
         if #remote > 0 and os.clock() - (Fit.at or 0) >= 3 then
             Fit.at = os.clock()
@@ -2096,7 +2120,7 @@ local Loot = {
     info = "ItemInfo_25_937A083B4BD3D9B590E0A69C76A4F6F7",     -- ContainerPickupsInfo.ItemInfo (RepItemInfo)
     uid = "UniqueServerID_37_C49AE0DA449ACAE3BE4633A263303B68", -- ContainerPickupsInfo.UniqueServerID (Guid)
     comp = "BP_JigPickupComponent_C",                          -- componente de todo pickup do chao
-    wait = {}, done = {}, lines = 0, total = 0, warns = 0,
+    wait = {}, done = {}, keep = {}, lines = 0, total = 0, warns = 0,
 }
 
 local function Field(o, k)
@@ -2171,8 +2195,8 @@ local function DropCorpseLoot(hostPawn)
         if Valid(z) then
             local key = Addr(z)
             local d = Loot.done[key]
-            if d and not Valid(d) then Loot.done[key], d = nil, nil end
-            if d and Same(d, z) then
+            if d and not (Same(d, z) and z["IsDead?"] == true) then Loot.done[key], d = nil, nil end
+            if d then
                 Loot.wait[key] = nil
             elseif z["IsDead?"] == true and z["Looted?"] ~= true then
                 local w = Loot.wait[key]
@@ -2191,8 +2215,10 @@ local function DropCorpseLoot(hostPawn)
                         end
                         local left = CorpseLoot(z)
                         if #left == 0 then
-                            pcall(function() z["Looted?"] = true end)
+                            -- o corpo continua no chao: nao marca como saqueado (isso escondia o corpo)
+                            pcall(function() if z["Looted?"] == true then z["Looted?"] = false end end)
                             Loot.done[key], Loot.wait[key] = z, nil
+                            Loot.keep[key] = { a = z, at = now }
                             Loot.total = Loot.total + #items
                             local shared = 0
                             pcall(function() shared = shareNear(z) end)
@@ -2226,6 +2252,26 @@ local function DropCorpseLoot(hostPawn)
     for key in pairs(Loot.wait) do if not live[key] then Loot.wait[key] = nil end end
 end
 
+-- O corpo do zumbi que largou o loot nao pode sumir do host: o jogo costuma esconder o
+-- corpo marcado como saqueado. Mantem o corpo visivel e sem essa marca por ate 5 minutos
+-- (o tempo normal de um corpo sumir no jogo).
+KeepHostBodies = function()
+    if next(Loot.keep) == nil then return end
+    local now = os.clock()
+    for key, e in pairs(Loot.keep) do
+        local z = e.a
+        if not Valid(z) or now - e.at > 300 or z["IsDead?"] ~= true then
+            Loot.keep[key] = nil
+        else
+            pcall(function() if z["Looted?"] == true then z["Looted?"] = false end end)
+            pcall(function() if z.bHidden == true then z:SetActorHiddenInGame(false) end end)
+            pcall(function()
+                if z.Mesh and not z.Mesh:IsVisible() then z.Mesh:SetVisibility(true, true) end
+            end)
+        end
+    end
+end
+
 local waitingHost = false
 local function HostTick(localPC, remote)
     Try("Armas", MarkWeapons)
@@ -2239,6 +2285,7 @@ local function HostTick(localPC, remote)
                 if IsPickup(a) then SharePickup(a); Dropped.n = Dropped.n + 1 end
             end)
         if #remote > 0 then DropCorpseLoot(PawnOf(localPC)) end
+        Try("Corpos do host", KeepHostBodies)
     end)
     Try("AppData dos amigos", Keep.flush)
     Try("Manter corpo", HookUnpossess)

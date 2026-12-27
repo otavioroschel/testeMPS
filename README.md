@@ -1,8 +1,8 @@
-# SurrounDead MP Fix v7.3
+# SurrounDead MP Fix v7.4
 
 Correção não oficial para jogar SurrounDead com amigos. Todo mundo instala **o mesmo pacote**: o mod descobre sozinho se o PC está hospedando ou entrando.
 
-> O jogo ainda não tem co-op oficial. Inventário, zumbis, veículos, morte e save podem falhar para quem entra. **Faça cópia do save antes.** A v6.1 foi confirmada em partida real (corrida, golpe e barra do zumbi); a v7.3 ainda precisa ser confirmada.
+> O jogo ainda não tem co-op oficial. Inventário, zumbis, veículos, morte e save podem falhar para quem entra. **Faça cópia do save antes.** A v6.1 foi confirmada em partida real (corrida, golpe e barra do zumbi); a v7.4 ainda precisa ser confirmada.
 
 ## Instalar e atualizar (um arquivo só)
 
@@ -59,6 +59,13 @@ Junte o `UE4SS.log` do **host** e o de **quem entrou**, antes de reabrir o jogo.
 **`Fatal Error: PS scan timed out`:** o `UE4SS.dll` é de uma versão antiga. O certo tem cerca de 20 MB (v4.0.0). Feche o jogo e instale este pacote de novo.
 
 **Janela do UE4SS toda branca:** em `UE4SS-settings.ini`, deixe `GraphicsAPI = dx11` e reabra o jogo.
+
+## v7.4 (em teste: corpos dos zumbis visíveis)
+
+- No PC de quem entrou, o corpo do zumbi morto agora é um cadáver visual com ragdoll próprio: o mod não chama mais a morte nativa do jogo (que escondia o corpo, limpava a colisão e deixava o zumbi em pé ou sumindo). O corpo fica visível e caído no chão por até 5 minutos, como no jogo normal.
+- No host, o corpo do zumbi que largou o loot não é mais marcado como saqueado, e o mod mantém o corpo visível para ele não sumir do chão.
+- O loot continua caindo no chão e sendo compartilhado (v7.3).
+- No log do cliente aparece `Zumbi morto neste PC (...) ... oculto=... visivel=...` para conferir o estado do corpo.
 
 ## v7.3 (em teste: loot do zumbi no chão)
 
