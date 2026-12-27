@@ -1,8 +1,8 @@
-# SurrounDead MP Fix v7.5
+# SurrounDead MP Fix v7.6
 
 Correção não oficial para jogar SurrounDead com amigos. Todo mundo instala **o mesmo pacote**: o mod descobre sozinho se o PC está hospedando ou entrando.
 
-> O jogo ainda não tem co-op oficial. Inventário, zumbis, veículos, morte e save podem falhar para quem entra. **Faça cópia do save antes.** A v6.1 foi confirmada em partida real (corrida, golpe e barra do zumbi); a v7.5 ainda precisa ser confirmada.
+> O jogo ainda não tem co-op oficial. Inventário, zumbis, veículos, morte e save podem falhar para quem entra. **Faça cópia do save antes.** A v6.1 foi confirmada em partida real (corrida, golpe e barra do zumbi); a v7.6 ainda precisa ser confirmada.
 
 ## Instalar e atualizar (um arquivo só)
 
@@ -60,13 +60,19 @@ Junte o `UE4SS.log` do **host** e o de **quem entrou**, antes de reabrir o jogo.
 
 **Janela do UE4SS toda branca:** em `UE4SS-settings.ini`, deixe `GraphicsAPI = dx11` e reabra o jogo.
 
-## v7.5 (em teste: corpos dos zumbis visíveis no chão)
+## v7.6 (em teste: corpos dos zumbis visíveis no chão)
 
 - No PC de quem entrou, o corpo do zumbi morto agora é um cadáver visual com ragdoll próprio: o mod não chama mais a morte nativa do jogo (que escondia o corpo, limpava a colisão e deixava o zumbi em pé ou sumindo). O corpo fica visível e caído no chão por até 5 minutos, como no jogo normal.
 - No host, o corpo do zumbi que largou o loot não é mais marcado como saqueado, e o mod mantém o corpo visível para ele não sumir do chão.
 - O loot continua caindo no chão e sendo compartilhado (v7.3).
 - No log do cliente aparece `Zumbi morto neste PC (...) ... oculto=... visivel=...` para conferir o estado do corpo.
-- Inclui tudo da v7.4: itens dos amigos salvos, corpo reserva quando o do jogo some e ponto da cama por amigo.
+- Inclui tudo da v7.4 e da v7.5: itens, corpo reserva, ponto da cama por amigo, nível, XP e habilidades dos amigos.
+
+## v7.5 (nível, XP e habilidades dos amigos)
+
+- Nível, XP, as 10 habilidades, os pontos e a árvore de habilidades de cada amigo ficam em `Mods\MPFix\amigo_NOMEDOPC_nivel.txt` no PC do host, gravados a cada 5 segundos quando mudam, e voltam quando ele entra de novo.
+- Morrer não apaga o nível. Se o nível cair, o anterior fica em `amigo_NOMEDOPC_nivel_anterior.txt`.
+- Cada amigo guarda também uma cópia no próprio PC (`MPFix_nivel.txt`), usada quando o host ainda não tem a dele.
 
 ## v7.4 (itens salvos, zumbi do amigo, cama)
 

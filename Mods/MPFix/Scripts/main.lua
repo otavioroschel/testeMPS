@@ -1,4 +1,4 @@
--- MPFix v7.5 - SurrounDead (UE 5.6)
+-- MPFix v7.6 - SurrounDead (UE 5.6)
 -- Baseado no SurrounDead-MP-Fix de Seebrasse345 (MIT).
 -- O MESMO arquivo serve para o host e para quem entra: o papel e detectado sozinho.
 --
@@ -6,7 +6,7 @@
 -- jogo (o nome exposto e K2_GetPawn). O mod nunca via o personagem que criava e
 -- fazia outro a cada 9 segundos.
 
-local VERSION = "7.5"
+local VERSION = "7.6"
 
 local Config = {
     LoopMs = 1000,          -- intervalo da checagem
@@ -810,6 +810,9 @@ local function HookMail(role)
                             .. (v == VERSION and " (igual ao host)" or " - DIFERENTE do host (v" .. VERSION .. "): rode o atualizar.bat"))
                     end
                     return
+                elseif text:sub(1, 7) == "MPFIXP|" then
+                    if Mail.progUp then Mail.progUp(self:get(), text:sub(8)) end
+                    return
                 elseif text:sub(1, #MAIL_UPLOAD) == MAIL_UPLOAD then
                     if OnKeepUp then OnKeepUp(Addr(self:get()), text:sub(#MAIL_UPLOAD + 1)) end
                     return
@@ -830,6 +833,10 @@ local function HookMail(role)
                 end
                 if text:sub(1, #MAIL_KEEP) == MAIL_KEEP then
                     if OnKeepDown then OnKeepDown(text:sub(#MAIL_KEEP + 1)) end
+                    return
+                end
+                if text:sub(1, 7) == "MPFIXP|" then
+                    if Mail.progDown then Mail.progDown(text:sub(8)) end
                     return
                 end
                 if text:sub(1, #Dead.tag) == Dead.tag then Dead.mail(text:sub(#Dead.tag + 1)); return end
@@ -1153,6 +1160,173 @@ OnKeepUp = function(key, payload)
     end
 end
 OnKeepDown = Keep.receive
+
+-- PROGRESSO: nivel, XP, habilidades, pontos e arvore. O jogo guarda isso no controle do
+-- jogador, no PC de cada um; o host nao tem a conta certa do amigo. Por isso o amigo manda
+-- a dele, o host grava ("amigo_NOMEDOPC_nivel.txt") e devolve quando ele entra de novo.
+-- Ate a resposta do host chegar o amigo nao manda nada: assim o zero nunca apaga o que havia.
+local Prog = { fields = {}, sent = {}, last = {}, told = {}, tries = 0 }
+do
+    local function add(comp, kind, ...) for _, f in ipairs({ ... }) do Prog.fields[#Prog.fields + 1] = { comp, f, kind } end end
+    add("LevellingComponent", "i", "CurrentLevel")
+    add("LevellingComponent", "d", "CurrentXP", "CurrentMaxXP", "CurrentPercentage")
+    add("TechTreeComponent", "i", "SkillPoints", "CurrentPoints")
+    for _, n in ipairs({ "Fitness", "Strength", "Toughness", "Sneaking", "FirstAid", "Marksmanship", "Reloading", "Thief", "Fishing", "Scavenging" }) do
+        local own = n == "Toughness" and "Toughess" or n           -- o jogo escreveu errado este nome
+        add("PassiveSkillsComponent", "d", "Current" .. own .. "XP", "Max" .. n .. "XP", "Current" .. own .. "Level", n .. "Percentage", n .. "Multiplier")
+        add("PassiveSkillsComponent", "b", n .. "MultiplierUsed?")
+    end
+    add("PassiveSkillsComponent", "d", "StrengthSpeedMultiplier", "FitnessStaminaMultiplier", "FitnessStaminaRegainMultiplier", "FitnessSwimmingMultiplier")
+end
+
+-- Habilidades da arvore: { nome, o que o jogo usa para liberar, ja liberada }
+function Prog.tree(pc)
+    local out, tc = {}, Obj(pc, "TechTreeComponent")
+    local tree = tc and Obj(tc, "TechnologyTree")
+    if not tree then return out, tc end
+    tree.TechNodes:ForEach(function(_, e)
+        local node = e:get()
+        local asset = Valid(node) and Obj(node, "TechnologyAsset")
+        local name = asset and asset:GetFullName():match("([^%.:/]+)$")
+        if name then out[#out + 1] = { name = name, asset = asset, on = tc:IsTechnologyUnlocked(asset) == true } end
+    end)
+    return out, tc
+end
+
+function Prog.read(pc)
+    local v = {}
+    for i, f in ipairs(Prog.fields) do
+        local x = pc[f[1]][f[2]]
+        if f[3] == "b" then v[i] = x and "1" or "0"
+        else v[i] = string.format("%.3f", x):gsub("%.?0+$", "") end
+    end
+    local names = {}
+    local ok, err = pcall(function() for _, t in ipairs(Prog.tree(pc)) do if t.on then names[#names + 1] = t.name end end end)
+    if not ok and not Prog.treeErr then Prog.treeErr = true; Log("AVISO: arvore de habilidades nao lida: " .. tostring(err):sub(-150)) end
+    return table.concat(v, ",") .. "|" .. table.concat(names, ",")
+end
+
+function Prog.parse(data)
+    local nums, names = data:match("^([%d%.,%-]+)|([^|]*)$")
+    local v = {}
+    for x in (nums or ""):gmatch("[^,]+") do v[#v + 1] = tonumber(x) end
+    if #v ~= #Prog.fields then return nil end
+    return v, names
+end
+
+function Prog.text(v, names)
+    local n = 0
+    for _ in names:gmatch("[^,]+") do n = n + 1 end
+    return string.format("nivel %d, XP %.0f de %.0f, pontos %d, habilidades da arvore %d", v[1], v[2], v[3], v[6], n)
+end
+
+function Prog.write(pc, v)
+    for i, f in ipairs(Prog.fields) do
+        local x = v[i]
+        if f[3] == "b" then x = x == 1 elseif f[3] == "i" then x = math.floor(x) else x = x + 0.0 end
+        pc[f[1]][f[2]] = x
+    end
+end
+
+-- Escreve como o jogo faz ao abrir um save: valores, aviso de "carregado", valores de novo.
+function Prog.apply(pc, data, here)
+    local v, names = Prog.parse(data)
+    if not v then return false end
+    Prog.write(pc, v)
+    if here then
+        pcall(function() pc.LevellingComponent:ActorLoaded() end)
+        pcall(function() pc.PassiveSkillsComponent:ComponentLoaded() end)
+        local want = "," .. names .. ","
+        local ok, err = pcall(function()
+            local list, tc = Prog.tree(pc)
+            for _, t in ipairs(list) do
+                if not t.on and want:find("," .. t.name .. ",", 1, true) then tc:UnlockTechnology(t.asset) end
+            end
+        end)
+        if not ok then Log("AVISO: arvore de habilidades nao voltou: " .. tostring(err):sub(-150)) end
+        Prog.write(pc, v)
+        pcall(function() pc.LevellingComponent:AddXP(0.0, {}, {}) end)     -- redesenha a barra de XP
+    end
+    return true, Prog.text(v, names)
+end
+
+function Prog.path(name, old) return modDir .. "amigo_" .. name .. "_nivel" .. (old and "_anterior" or "") .. ".txt" end
+function Prog.mine() return (Keep.appPath():gsub("MPFix_personagem", "MPFix_nivel")) end
+function Prog.load(path)
+    local f = io.open(path, "r")
+    if not f then return nil end
+    local text = (f:read("*a") or ""):match("[^\r\n]+")
+    f:close()
+    return text and Prog.parse(text) and text or nil
+end
+function Prog.save(path, data)
+    local f = io.open(path, "w")
+    if not f then return false end
+    f:write(data, "\n")
+    f:close()
+    return true
+end
+
+-- Host: "?" = o amigo entrou e quer o dele de volta; o resto e o progresso atual dele.
+Mail.progUp = function(pc, data)
+    local key = Addr(pc)
+    local name = Keep.name[key]
+    if not name then return end                             -- ainda nao disse quem e: ele pergunta de novo
+    if data == "?" then
+        local text = Prog.load(Prog.path(name))
+        Prog.sent[key], Prog.last[name] = true, text
+        pc:ClientMessage("MPFIXP|" .. (text or "nada"), FName("Event"), 0.0)
+        if text then
+            local ok, _, what = pcall(Prog.apply, pc, text, false)
+            Log("Progresso devolvido a " .. name .. ": " .. tostring(ok and what or "?"))
+        end
+        return
+    end
+    if not Prog.sent[key] or Prog.last[name] == data then return end
+    local v, names = Prog.parse(data)
+    if not v then return end
+    local old = Prog.last[name] and Prog.parse(Prog.last[name])
+    if old and v[1] < old[1] then Prog.save(Prog.path(name, true), Prog.last[name]) end   -- nivel caiu: guarda o de antes
+    if not Prog.save(Prog.path(name), data) then
+        if not Prog.told.fail then Prog.told.fail = true; Log("AVISO: nao consegui gravar o progresso de " .. name) end
+        return
+    end
+    Prog.last[name] = data
+    if not old or old[1] ~= v[1] or not Prog.told[name] then
+        Prog.told[name] = true
+        Log("Progresso de " .. name .. " guardado: " .. Prog.text(v, names))
+    end
+end
+
+-- Amigo: chegou a resposta do host. Host novo, sem o arquivo dele: usa a copia deste PC.
+Mail.progDown = function(data)
+    if Prog.ready or not Prog.pc or not Valid(Prog.pc) then return end
+    Prog.ready = true
+    if data == "nada" then data = Prog.load(Prog.mine()) end
+    if not data then Log("Progresso: primeira vez neste host"); return end
+    local ok, done, what = pcall(Prog.apply, Prog.pc, data, true)
+    Log("Progresso de volta: " .. (ok and done and what or "ERRO " .. tostring(done):sub(-150)))
+    if not ok then Prog.ready = "erro" end                  -- nao manda valores pela metade
+end
+
+function Prog.tick(pc)
+    if not Same(Prog.pc, pc) then Prog.pc, Prog.ready, Prog.tries, Prog.at, Prog.now = pc, false, 0, os.clock() + 2, nil end
+    local now = os.clock()
+    if now < Prog.at or not IsPlayerCharacter(PawnOf(pc)) or not Obj(pc, "LevellingComponent") then return end
+    if not Prog.ready then
+        Prog.tries, Prog.at = Prog.tries + 1, now + (Prog.tries < 20 and 2 or 15)
+        pc:ServerExecRPC("MPFIXP|?")
+    elseif Prog.ready == true then
+        Prog.at = now + 5
+        local data = Prog.read(pc)
+        if data ~= Prog.now then
+            Prog.now = data
+            pc:ServerExecRPC("MPFIXP|" .. data)
+            Prog.save(Prog.mine(), data)
+        end
+    end
+end
+Mail.progTick = Prog.tick
 
 -- Chama uma funcao do jogo cuja conta de parametros de saida nao aparece no despejo. Com a
 -- conta errada o UE4SS recusa ANTES de executar, entao da para tentar a proxima.
@@ -2884,6 +3058,7 @@ local function Tick()
     if role == "host" then HostTick(pc, remote)
     elseif role == "cliente" then
         ClientTick(pc)
+        if Valid(pc) then Try("Progresso", function() Mail.progTick(pc) end) end
         if Valid(pc) then Try("AppData", function() Keep.upload(pc) end) end    -- manda o personagem local ao host
         -- mede as travadinhas sozinho, uma vez, depois de um tempo de jogo
         if Client.done and not Mail.probed and os.clock() - Client.arrived > 40 then
