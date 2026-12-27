@@ -1,8 +1,8 @@
-# SurrounDead MP Fix v7.1
+# SurrounDead MP Fix v7.2
 
 Correção não oficial para jogar SurrounDead com amigos. Todo mundo instala **o mesmo pacote**: o mod descobre sozinho se o PC está hospedando ou entrando.
 
-> O jogo ainda não tem co-op oficial. Inventário, zumbis, veículos, morte e save podem falhar para quem entra. **Faça cópia do save antes.** A v6.1 foi confirmada em partida real (corrida, golpe e barra do zumbi); a v7.1 ainda precisa ser confirmada.
+> O jogo ainda não tem co-op oficial. Inventário, zumbis, veículos, morte e save podem falhar para quem entra. **Faça cópia do save antes.** A v6.1 foi confirmada em partida real (corrida, golpe e barra do zumbi); a v7.2 ainda precisa ser confirmada.
 
 ## Instalar e atualizar (um arquivo só)
 
@@ -58,6 +58,12 @@ Junte o `UE4SS.log` do **host** e o de **quem entrou**, antes de reabrir o jogo.
 **`Fatal Error: PS scan timed out`:** o `UE4SS.dll` é de uma versão antiga. O certo tem cerca de 20 MB (v4.0.0). Feche o jogo e instale este pacote de novo.
 
 **Janela do UE4SS toda branca:** em `UE4SS-settings.ini`, deixe `GraphicsAPI = dx11` e reabra o jogo.
+
+## v7.2 (em teste: personagem guardado no AppData de cada amigo)
+
+- Além do arquivo no PC do host, cada amigo guarda o próprio personagem (itens, quantidades, durabilidade e contêiner) em `%LOCALAPPDATA%\SurrounDead\Saved\MPFix_personagem.txt`, no AppData Local do jogo. O save oficial do jogo não é tocado.
+- Ao entrar em outro host (ou se a pasta do mod no host tiver perdido o arquivo do amigo), o PC do amigo envia esse retrato ao host, que devolve os itens quando o personagem nasce. Se o host já tiver o arquivo dele, é esse que vale.
+- Ao morrer, a cópia do AppData é apagada junto com a do host: o personagem novo começa do zero, como no jogo normal.
 
 ## v7.1 (em teste: corpo do zumbi e itens no chão)
 

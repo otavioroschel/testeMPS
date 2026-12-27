@@ -1,4 +1,4 @@
--- MPFix v7.1 - SurrounDead (UE 5.6)
+-- MPFix v7.2 - SurrounDead (UE 5.6)
 -- Baseado no SurrounDead-MP-Fix de Seebrasse345 (MIT).
 -- O MESMO arquivo serve para o host e para quem entra: o papel e detectado sozinho.
 --
@@ -6,7 +6,7 @@
 -- jogo (o nome exposto e K2_GetPawn). O mod nunca via o personagem que criava e
 -- fazia outro a cada 9 segundos.
 
-local VERSION = "7.1"
+local VERSION = "7.2"
 
 local Config = {
     LoopMs = 1000,          -- intervalo da checagem
@@ -192,6 +192,7 @@ end
 --   host -> amigo: ClientMessage (so escreve texto no console)
 local MAIL_UP, MAIL_DOWN, ZOMBIE = "MPFIX|", "MPFIXZ|", "BP_MasterZombie_C"
 local MAIL_SPEED, MAIL_VERSION = "MPFIXS|", "MPFIXV|"
+local MAIL_KEEP, MAIL_UPLOAD = "MPFIXK|", "MPFIXL|"     -- personagem no AppData: host -> amigo / amigo -> host
 local Mail = { lines = 0, version = {}, heard = {}, names = {} }
 
 -- O motor limita quantos bytes por segundo cada amigo recebe. Com muitos zumbis perto,
@@ -605,6 +606,8 @@ local function ApplyFit(text)
     end
 end
 
+local OnKeepDown, OnKeepUp     -- preenchidos na secao ITENS DOS AMIGOS (o AppData de cada um)
+
 local function HookMail(role)
     if Mail.role == role then return end
     Mail.role = role
@@ -648,6 +651,9 @@ local function HookMail(role)
                             .. (v == VERSION and " (igual ao host)" or " - DIFERENTE do host (v" .. VERSION .. "): rode o atualizar.bat"))
                     end
                     return
+                elseif text:sub(1, #MAIL_UPLOAD) == MAIL_UPLOAD then
+                    if OnKeepUp then OnKeepUp(Addr(self:get()), text:sub(#MAIL_UPLOAD + 1)) end
+                    return
                 end
                 if Mail.lines >= 900 or text:sub(1, #MAIL_UP) ~= MAIL_UP then return end
                 Mail.lines = Mail.lines + 1
@@ -661,6 +667,10 @@ local function HookMail(role)
                 local text = msg:get():ToString()
                 if text:sub(1, #MAIL_FIT) == MAIL_FIT then
                     Try("Acessorio", function() ApplyFit(text:sub(#MAIL_FIT + 1)) end)
+                    return
+                end
+                if text:sub(1, #MAIL_KEEP) == MAIL_KEEP then
+                    if OnKeepDown then OnKeepDown(text:sub(#MAIL_KEEP + 1)) end
                     return
                 end
                 if text:sub(1, #MAIL_DOWN) ~= MAIL_DOWN then return end
@@ -740,7 +750,7 @@ end
 -- O save do jogo so guarda o host. Aqui, os itens de cada amigo ficam num texto ao lado do
 -- mod ("amigo_NOMEDOPC.txt"), e nada do save do jogo e tocado.
 -- Linha: item|quantidade|durabilidade|maxima|lugar   (lugar "-" = dentro de outro item)
-local Keep = { name = Mail.names, hold = {}, last = {}, told = {} }
+local Keep = { name = Mail.names, hold = {}, last = {}, told = {}, uploaded = {}, out = {}, serial = 0 }
 local modDir = (debug.getinfo(1, "S").source or ""):match("^@?(.*[\\/])[Ss]cripts[\\/]") or "Mods\\MPFix\\"
 local C_ITEMS, C_UID = "ContainerItems_16_16E3D87B4C0AC5D6C9C861B96B5ABA8B", "ReplicationUID_23_EB27D09649B6E02591DCA98708B06332"
 local I_ID, I_COUNT = "ItemID_28_01CA27D84AF7D1014D9E2E83894C1848", "Count_8_DD79AF2A46126A338C8DCCB4616D91CD"
@@ -775,7 +785,7 @@ local function ReadItems(pawn)
     return list
 end
 
-local function KeepItems(key, pawn, st)
+local function KeepItems(key, pawn, st, pc)
     local name, now = Keep.name[key], os.clock()
     if not name or Keep.hold[name] or not st.acked or now - st.readyAt < 25 then return end
     if now - (Mail.heard[key] or -100) > 5 or now - (st.keptAt or -100) < 15 then return end
@@ -792,6 +802,7 @@ local function KeepItems(key, pawn, st)
     f:write(text, "\n")
     f:close()
     Keep.last[name] = text
+    if pc then Keep.queue(pc, text) end                 -- copia no AppData do proprio amigo
     if not Keep.told[name] then
         Keep.told[name] = true
         local short = {}
@@ -809,18 +820,176 @@ local function MoveOld(name)
     Keep.last[name] = nil
 end
 
+local function ParseItems(text)
+    local list = {}
+    for line in (text or ""):gmatch("[^\r\n]+") do
+        local path, count, dur, max, where = line:match("^(/Game/[^|]+)|(%d+)|([%d%.%-]+)|([%d%.%-]+)|([^|]+)$")
+        if path then list[#list + 1] = { path = path, count = tonumber(count), dur = tonumber(dur), max = tonumber(max), where = where } end
+    end
+    return #list > 0 and list or nil
+end
+
 local function LoadItems(key)
     local name = Keep.name[key]
     local f = name and io.open(KeepPath(name), "r")
     if not f then return nil end
-    local list = {}
-    for line in (f:read("*a") or ""):gmatch("[^\r\n]+") do
-        local path, count, dur, max, where = line:match("^(/Game/[^|]+)|(%d+)|([%d%.%-]+)|([%d%.%-]+)|([^|]+)$")
-        if path then list[#list + 1] = { path = path, count = tonumber(count), dur = tonumber(dur), max = tonumber(max), where = where } end
-    end
+    local text = f:read("*a") or ""
     f:close()
-    return #list > 0 and list or nil
+    return ParseItems(text)
 end
+
+-- No PC de quem entra, o mesmo retrato dos itens fica no AppData Local do jogo
+-- (%LOCALAPPDATA%\SurrounDead\Saved\MPFix_personagem.txt): assim o personagem
+-- acompanha o amigo mesmo quando outro amigo hospeda ou a pasta do mod no host some.
+-- O host manda o retrato em pedacos por ClientMessage; o amigo devolve em pedacos
+-- por ServerExecRPC quando entra, para um host sem o arquivo dele poder devolver.
+local LocalSave = { text = nil, ready = false, told = false, uploadedFor = nil, down = nil }
+
+Keep.appPath = function()
+    local base = os.getenv("LOCALAPPDATA")
+    if not base or base == "" then return modDir .. "MPFix_personagem.txt" end
+    return base .. "\\SurrounDead\\Saved\\MPFix_personagem.txt"
+end
+
+Keep.split = function(text)
+    local records, chunks, cur = 0, {}, ""
+    for line in (text or ""):gmatch("[^\r\n]+") do
+        records = records + 1
+        if cur ~= "" and #cur + #line + 1 > 300 then chunks[#chunks + 1] = cur; cur = "" end
+        cur = cur == "" and line or (cur .. ";" .. line)
+    end
+    if cur ~= "" then chunks[#chunks + 1] = cur end
+    return chunks, records
+end
+
+-- Host -> amigo: enfileira o retrato atual (ou "clear", quando o personagem morreu).
+Keep.queue = function(pc, text)
+    if not Valid(pc) then return end
+    local at = Addr(pc)
+    for i = #Keep.out, 1, -1 do
+        if Keep.out[i].at == at then table.remove(Keep.out, i) end
+    end
+    if not text or text == "" then
+        Keep.out[#Keep.out + 1] = { at = at, pc = pc, msg = MAIL_KEEP .. "clear" }
+        return
+    end
+    local chunks = Keep.split(text)
+    Keep.serial = Keep.serial + 1
+    local id = tostring(Keep.serial)
+    for i, ch in ipairs(chunks) do
+        Keep.out[#Keep.out + 1] = { at = at, pc = pc, msg = MAIL_KEEP .. id .. "|" .. i .. "|" .. #chunks .. "|" .. ch }
+    end
+end
+
+-- Host: alguns pedacos por checagem, para nao pesar a rede de uma vez.
+Keep.flush = function()
+    for _ = 1, 8 do
+        local e = Keep.out[1]
+        if not e then return end
+        table.remove(Keep.out, 1)
+        if Valid(e.pc) then
+            local ok, err = pcall(function() e.pc:ClientMessage(e.msg, FName("Event"), 0.0) end)
+            if not ok and not Keep.warned then Keep.warned = true; Log("AVISO: nao consegui mandar os itens para o AppData do amigo: " .. tostring(err)) end
+        end
+    end
+end
+
+-- Amigo: recebe o retrato do host e grava no proprio AppData.
+Keep.receive = function(payload)
+    if payload == "clear" then
+        LocalSave.text, LocalSave.down = nil, nil
+        pcall(function() os.remove(Keep.appPath()) end)
+        if not LocalSave.cleared then LocalSave.cleared = true; Log("Personagem do AppData apagado (morreu)") end
+        return
+    end
+    local id, seq, total, chunk = payload:match("^(%d+)|(%d+)|(%d+)|(.*)$")
+    seq, total = tonumber(seq), tonumber(total)
+    if not id or not seq or not total or total < 1 or total > 64 or seq < 1 or seq > total then return end
+    local down = LocalSave.down
+    if not down or down.id ~= id or down.total ~= total then
+        down = { id = id, total = total, got = 0, parts = {} }
+        LocalSave.down = down
+    end
+    if down.parts[seq] then return end
+    down.parts[seq] = chunk
+    down.got = down.got + 1
+    if down.got < total then return end
+    local records = {}
+    for i = 1, total do
+        for line in (down.parts[i] or ""):gmatch("[^;]+") do records[#records + 1] = line end
+    end
+    LocalSave.down = nil
+    local text = table.concat(records, "\n")
+    if text == "" then return end
+    LocalSave.text, LocalSave.cleared = text, false
+    local f, err = io.open(Keep.appPath(), "w")
+    if not f then
+        if not LocalSave.warned then LocalSave.warned = true; Log("AVISO: nao consegui salvar o personagem no AppData: " .. tostring(err)) end
+        return
+    end
+    f:write(text, "\n")
+    f:close()
+    if not LocalSave.told then
+        LocalSave.told = true
+        Log("Personagem guardado no AppData (" .. #records .. " itens): " .. Keep.appPath())
+    end
+end
+
+-- Amigo -> host: quando conecta, manda o retrato do proprio AppData para o host
+-- devolver caso a pasta do mod no host nao tenha o arquivo dele (host novo, por exemplo).
+Keep.upload = function(pc)
+    if not Valid(pc) then return end
+    local at = Addr(pc)
+    if LocalSave.uploadedFor ~= at then
+        LocalSave.uploadedFor, LocalSave.uploadLeft = at, 3      -- manda 3 vezes: se um pedaco falhar, o host remonta
+    end
+    if (LocalSave.uploadLeft or 0) <= 0 then return end
+    LocalSave.uploadLeft = LocalSave.uploadLeft - 1
+    if not LocalSave.ready then
+        LocalSave.ready = true
+        local f = io.open(Keep.appPath(), "r")
+        if f then
+            LocalSave.text = (f:read("*a") or ""):gsub("\r\n", "\n")
+            f:close()
+            if LocalSave.text == "" then LocalSave.text = nil end
+        end
+    end
+    local text = LocalSave.text
+    if not text or text == "" then LocalSave.uploadLeft = 0; return end
+    local chunks, count = Keep.split(text)
+    for i, ch in ipairs(chunks) do
+        pc:ServerExecRPC(MAIL_UPLOAD .. "1|" .. i .. "|" .. #chunks .. "|" .. ch)
+    end
+    if not LocalSave.sentLog then LocalSave.sentLog = true; Log("Itens do AppData enviados ao host: " .. count .. " itens") end
+end
+
+-- Host: remonta o retrato vindo do AppData do amigo e guarda pronto para quando ele nascer.
+OnKeepUp = function(key, payload)
+    local id, seq, total, chunk = payload:match("^(%d+)|(%d+)|(%d+)|(.*)$")
+    seq, total = tonumber(seq), tonumber(total)
+    if not id or not seq or not total or total < 1 or total > 64 or seq < 1 or seq > total then return end
+    Keep.up = Keep.up or {}
+    local u = Keep.up[key]
+    if not u or u.id ~= id or u.total ~= total then
+        u = { id = id, total = total, got = 0, parts = {} }
+        Keep.up[key] = u
+    end
+    if u.parts[seq] then return end
+    u.parts[seq] = chunk
+    u.got = u.got + 1
+    if u.got < total then return end
+    local records = {}
+    for i = 1, total do
+        for line in (u.parts[i] or ""):gmatch("[^;]+") do records[#records + 1] = line end
+    end
+    Keep.up[key] = nil
+    local list = ParseItems(table.concat(records, "\n"))
+    if list then
+        Keep.uploaded[key] = list
+        if not Keep.toldUp then Keep.toldUp = true; Log("Itens do AppData de um amigo recebidos: " .. #list .. " itens") end
+    end
+end
+OnKeepDown = Keep.receive
 
 -- Chama uma funcao do jogo cuja conta de parametros de saida nao aparece no despejo. Com a
 -- conta errada o UE4SS recusa ANTES de executar, entao da para tentar a proxima.
@@ -1413,16 +1582,28 @@ local function GiveCharacter(pc, st, hostPawn)
     if not Valid(pawn) then
         pawn = Try("SpawnActor", function()
             local where = st.vanished and { X = st.loc.X, Y = st.loc.Y, Z = st.loc.Z + 20 } or st.deadAt and RespawnPoint(hostPawn, hostPawn:K2_GetActorLocation(), pc, Me.pc) or SpawnPoint(hostPawn, st.attempts)
-            local list = (st.vanished or not st.had and not st.returned) and LoadItems(Addr(pc)) or nil
+            local key = Addr(pc)
+            local list = (st.vanished or not st.had and not st.returned) and LoadItems(key) or nil
+            local fromApp = false
+            if not list and not st.vanished and not st.had and not st.returned then
+                list = Keep.uploaded[key]            -- host sem o arquivo dele: usa o AppData do amigo
+                fromApp = list ~= nil
+            end
             if list then
                 st.returned = true                      -- uma vez por entrada
                 local new = SpawnWithKit(hostPawn, where, true)
-                local name = Keep.name[Addr(pc)]
+                local name = Keep.name[key]
                 if Valid(new) then
                     local ok, given = pcall(GiveItems, new, list)
-                    if ok and given > 0 then return new end
+                    if ok and given > 0 then
+                        if fromApp then
+                            Keep.uploaded[key] = nil
+                            Log("Itens devolvidos do AppData de " .. tostring(name) .. ": " .. given)
+                        end
+                        return new
+                    end
                     Keep.hold[name] = true              -- nao grava por cima do que nao voltou
-                    Log("AVISO: nao consegui devolver os itens de " .. name .. "; o arquivo ficou guardado. " .. (ok and "" or tostring(given):sub(-120)))
+                    Log("AVISO: nao consegui devolver os itens de " .. tostring(name) .. "; o arquivo ficou guardado. " .. (ok and "" or tostring(given):sub(-120)))
                     new:K2_DestroyActor()
                 end
             end
@@ -1468,6 +1649,8 @@ local function CheckRemote(pc, hostPawn)
     if not st.deadAt and IsPlayerCharacter(body) and IsDead(body) then
         st.deadAt, st.attempts, st.had, st.gaveUp = now, 0, true, nil
         if Keep.name[key] and not Keep.hold[Keep.name[key]] and now - (Mail.heard[key] or -100) < 6 then MoveOld(Keep.name[key]) end
+        Keep.uploaded[key] = nil
+        Try("AppData", function() Keep.queue(pc, "") end)          -- apaga a copia do AppData do amigo
         Log(Name(pc) .. " morreu; renasce em " .. Config.RespawnDelay .. " s")
     end
 
@@ -1493,7 +1676,7 @@ local function CheckRemote(pc, hostPawn)
         end
         Try("Itens", function() ShareHeld(pawn) end)
         Try("Vida", function() WatchLife(pawn) end)
-        Try("Guardar itens", function() KeepItems(key, pawn, st) end)
+        Try("Guardar itens", function() KeepItems(key, pawn, st, pc) end)
         if st.acked and not st.versionOk and now - st.seen > 40 then
             st.versionOk = true
             if not Mail.version[key] then
@@ -1905,6 +2088,7 @@ local waitingHost = false
 local function HostTick(localPC, remote)
     Try("Armas", MarkWeapons)
     Try("Pickups no chao", HookDrops)
+    Try("AppData dos amigos", Keep.flush)
     Try("Manter corpo", HookUnpossess)
     Try("Camas", HookBeds)
     Try("Personagem do host", function() KeepHostBody(localPC, remote) end)
@@ -2093,7 +2277,10 @@ local function ClientTick(pc)
     local now, pawn = os.clock(), PawnOf(pc)
     if IsPlayerCharacter(pawn) then
         Me.char, Me.missing = pawn, nil
-        if IsDead(pawn) then return end   -- o host manda um personagem novo
+        if IsDead(pawn) then
+            if LocalSave.text then Try("AppData", function() Keep.receive("clear") end) end
+            return                            -- o host manda um personagem novo
+        end
     elseif not Valid(pawn) and Valid(Me.char) and not IsDead(Me.char) and Me.deaths then
         Me.missing = Me.missing or now
         if now - Me.missing >= 2 then
@@ -2261,6 +2448,8 @@ local function Tick()
     local role = Role(pc)
     if role ~= lastRole then
         lastRole, Players, Client, Me = role, {}, { restarts = 0 }, { dead = {} }
+        Keep.out, Keep.up, Keep.uploaded = {}, nil, {}
+        LocalSave.uploadedFor, LocalSave.down = nil, nil
         Log("Papel neste PC: " .. tostring(role))
         ProbeReset()
     end
@@ -2274,6 +2463,7 @@ local function Tick()
     if role == "host" then HostTick(pc, remote)
     elseif role == "cliente" then
         ClientTick(pc)
+        if Valid(pc) then Try("AppData", function() Keep.upload(pc) end) end    -- manda o personagem local ao host
         -- mede as travadinhas sozinho, uma vez, depois de um tempo de jogo
         if Client.done and not Mail.probed and os.clock() - Client.arrived > 40 then
             Mail.probed = true
