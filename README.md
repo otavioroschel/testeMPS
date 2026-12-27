@@ -7,12 +7,12 @@ Correção não oficial para jogar SurrounDead com amigos. Todo mundo instala **
 ## Instalar e atualizar (um arquivo só)
 
 1. Na primeira vez, aceite o convite do repositório no GitHub.
-2. Feche o jogo e dê dois cliques em `atualizar.bat`. Ele pode ficar em qualquer lugar.
+2. Feche o jogo e dê dois cliques em `install.bat`. Ele pode ficar em qualquer lugar. (O `atualizar.bat` antigo continua funcionando: ele só chama o `install.bat`.)
 3. Se abrir o GitHub, entre com a **sua** conta.
 4. Na primeira vez, escolha a pasta do SurrounDead em que você quer jogar. Ele só mexe nessa pasta e lembra dela. Nas próximas, Enter mantém e **T** troca.
 5. No IP, aperte Enter para manter o atual ou digite o de quem vai hospedar.
 
-Use o mesmo arquivo sempre que sair versão nova. Ele instala o Git se faltar, baixa tudo de novo se algo estiver quebrado, confere a versão que chegou no jogo e termina com `TUDO CERTO`. A versão anterior fica em `MPFix_backup_ultimo`, na pasta do jogo.
+Use o mesmo `install.bat` sempre que sair versão nova. Ele instala o Git se faltar e usa os comandos do Git para baixar: na primeira vez faz `git clone` do repositório em `%USERPROFILE%\SurrounDead-MP-Fix`; nas próximas, `git fetch origin main` e `git reset --hard origin/main` (assim nunca trava por arquivo alterado). Depois chama o `instalar.bat`, que copia tudo para a pasta do jogo e confere a versão que chegou. Termina com `TUDO CERTO`. A versão anterior fica em `MPFix_backup_ultimo`, na pasta do jogo.
 
 ## Hospedar
 
@@ -54,7 +54,7 @@ Junte o `UE4SS.log` do **host** e o de **quem entrou**, antes de reabrir o jogo.
 | Cliente: `esperando o host mandar` | Ainda conectando, ou conectado sem personagem. Se voltar ao menu em uns 20 s, o host não respondeu |
 | Host: `Zumbi morto: ... derrubado(s) no chao` | O loot do zumbi saiu do corpo e virou pickup no chão, liberado para a rede |
 
-**UE4SS abre, mas não aparece `[MPFix]` nem `[MPMenu]`, e as teclas não funcionam:** a pasta `Mods` do jogo está vazia ou incompleta. Feche o jogo e rode `atualizar.bat`, ou copie a pasta `Mods` deste repositório para `SurrounDead\Binaries\Win64`.
+**UE4SS abre, mas não aparece `[MPFix]` nem `[MPMenu]`, e as teclas não funcionam:** a pasta `Mods` do jogo está vazia ou incompleta. Feche o jogo e rode `install.bat`, ou copie a pasta `Mods` deste repositório para `SurrounDead\Binaries\Win64`.
 
 **`Fatal Error: PS scan timed out`:** o `UE4SS.dll` é de uma versão antiga. O certo tem cerca de 20 MB (v4.0.0). Feche o jogo e instale este pacote de novo.
 
@@ -203,6 +203,31 @@ Para voltar ao jeito antigo, escreva `LongdownValley` no lugar. O log do host mo
 - Tentativas limitadas, sem cópias sobrando no mapa.
 - O host confere se o amigo recebeu o personagem e avisa de novo se preciso.
 - `MPSpawnFix_P.pak` saiu, porque também criava personagens. O carregador de mods `.pak` (BPModLoaderMod) fica desligado.
+
+## Mexer no mod (git clone e git push)
+
+Para baixar o projeto e mexer no código (para jogar, o jeito continua sendo o `install.bat`):
+
+```bat
+git clone https://github.com/massitacaio/SurrounDead-MP-Fix.git
+cd SurrounDead-MP-Fix
+```
+
+Depois de mudar `Mods\MPFix\Scripts\main.lua` (ou outro arquivo), envie para o repositório:
+
+```bat
+git add -A
+git commit -m "v7.4: resumo do que mudou"
+git push origin main
+```
+
+Para espelhar também no repositório de teste:
+
+```bat
+git push https://github.com/otavioroschel/testeMPS.git HEAD:main
+```
+
+Quem já tem o projeto clonado atualiza o código com `git pull --ff-only` (ou roda o `install.bat`, que baixa pelo Git e instala no jogo). O ramo principal é o `main`.
 
 ## Créditos
 

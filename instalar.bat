@@ -1,7 +1,7 @@
 @echo off
 setlocal
 rem Uso: instalar.bat            (pergunta tudo)
-rem      instalar.bat /auto DIR  (chamado pelo atualizar.bat; DIR = de onde ele foi aberto)
+rem      instalar.bat /auto DIR  (chamado pelo install.bat; DIR = de onde ele foi aberto)
 rem So mexe na pasta do jogo que a pessoa escolher. Nunca procura outras copias.
 set "AUTO="
 if /I "%~1"=="/auto" set "AUTO=1"
@@ -120,7 +120,7 @@ exit /b 1
 
 :incomplete
 echo.
-echo  *** FALTAM ARQUIVOS *** Use o atualizar.bat, que baixa tudo sozinho.
+echo  *** FALTAM ARQUIVOS *** Use o install.bat, que baixa tudo sozinho.
 if not defined AUTO pause
 exit /b 1
 

@@ -1,2 +1,2 @@
 @echo off
-call "%~dp0atualizar.bat"
+call "%~dp0install.bat"
