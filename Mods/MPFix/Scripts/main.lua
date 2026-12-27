@@ -1,4 +1,4 @@
--- MPFix v7.0 - SurrounDead (UE 5.6)
+-- MPFix v7.1 - SurrounDead (UE 5.6)
 -- Baseado no SurrounDead-MP-Fix de Seebrasse345 (MIT).
 -- O MESMO arquivo serve para o host e para quem entra: o papel e detectado sozinho.
 --
@@ -6,7 +6,7 @@
 -- jogo (o nome exposto e K2_GetPawn). O mod nunca via o personagem que criava e
 -- fazia outro a cada 9 segundos.
 
-local VERSION = "7.0"
+local VERSION = "7.1"
 
 local Config = {
     LoopMs = 1000,          -- intervalo da checagem
@@ -275,6 +275,33 @@ local function Body(z)
     return text
 end
 
+-- A mira precisa encostar no corpo para o jogo oferecer o saque. O jogo limpa a colisao
+-- do corpo depois da animacao de morte; por isso isto e reaplicado enquanto ele existir.
+local function LetAim(z)
+    pcall(function()
+        z.CapsuleComponent:SetCollisionEnabled(1)                    -- so consulta: nao segura ninguem
+        z.CapsuleComponent:SetCollisionResponseToChannel(2, 0)       -- pessoas atravessam
+        z.CapsuleComponent:SetCollisionResponseToChannel(3, 2)       -- a mira para nele
+    end)
+    pcall(function()
+        z.Mesh:SetCollisionResponseToChannel(3, 2)
+    end)
+end
+
+-- Deita o corpo de verdade: perfil de ragdoll ligado e todos os ossos simulando fisica.
+local function Ragdoll(z)
+    pcall(function()
+        local mesh = z.Mesh
+        if mesh:GetCollisionEnabled() ~= 3 or mesh:GetCollisionProfileName():ToString() ~= "Ragdoll" then
+            mesh:SetCollisionProfileName(FName("Ragdoll"), true)
+            mesh:SetCollisionEnabled(3)
+        end
+        mesh:SetAllBodiesSimulatePhysics(true)
+        mesh:SetSimulatePhysics(true)
+    end)
+    LetAim(z)
+end
+
 local function KillHere(zombie)
     local key = Addr(zombie)
     if Dead.seen[key] then return end
@@ -286,15 +313,8 @@ local function KillHere(zombie)
     zombie["IsDead?"] = true
     if not pcall(function() zombie.Mesh:GetAnimInstance():DeathState(true) end) then d.how = d.how .. " animacao-falhou" end
     pcall(function() zombie.CharacterMovement:DisableMovement() end)
+    Try("Corpo no chao", function() Ragdoll(zombie) end)
     Dead.list[#Dead.list + 1] = d
-end
-
--- A mira precisa encostar no corpo para o jogo oferecer o saque.
-local function LetAim(z)
-    z.CapsuleComponent:SetCollisionEnabled(1)                    -- so consulta: nao segura ninguem
-    z.CapsuleComponent:SetCollisionResponseToChannel(2, 0)       -- pessoas atravessam
-    z.CapsuleComponent:SetCollisionResponseToChannel(3, 2)       -- a mira para nele
-    z.Mesh:SetCollisionResponseToChannel(3, 2)
 end
 
 local function Standing(z)
@@ -302,37 +322,44 @@ local function Standing(z)
     return not Fallen(z.Mesh) and (not h or h > 35)
 end
 
+-- O jogo desliga colisao e fisica do corpo quando a animacao de morte acaba. Um ajuste
+-- so (como era antes) era desfeito e o corpo ficava sem mira e sem saque; por isso o
+-- corpo fica nesta lista por mais tempo e o ajuste e refeito varias vezes por segundo.
+local BODY_KEEP = 20   -- segundos em que o corpo do zumbi continua sendo reajustado neste PC
+
 local function WatchBodies()
     if #Dead.list == 0 then return end
     local keep, now = {}, os.clock()
     for _, d in ipairs(Dead.list) do
-        local alive, age = Valid(d.a), now - d.at
-        if alive and d.step == 0 and age >= 0.5 then
-            d.step = 1
-            if Standing(d.a) then
-                d.how = d.how .. " fisica"
-                d.a.Mesh:SetCollisionProfileName(FName("Ragdoll"), true)
-                d.a.Mesh:SetCollisionEnabled(3)
-                d.a.Mesh:SetAllBodiesSimulatePhysics(true)
-                d.a.Mesh:SetSimulatePhysics(true)
+        local z, alive, age = d.a, Valid(d.a), now - d.at
+        if alive and age < BODY_KEEP and z["Looted?"] ~= true then
+            if Fallen(z.Mesh) then
+                LetAim(z)
+                local ok, on = pcall(function()
+                    return z.Mesh:GetCollisionEnabled() == 3 and z.Mesh:GetCollisionProfileName():ToString() == "Ragdoll"
+                end)
+                if not ok or not on then Ragdoll(z) end             -- o jogo desligou a fisica de novo: liga
             else
-                d.how = d.how .. " jogo"
+                Ragdoll(z)                                          -- ainda em pe (ou o jogo parou a fisica): deita
             end
-            Try("Mira no corpo", function() LetAim(d.a) end)
-        elseif alive and d.step == 1 and age >= 1.2 then
-            d.step = 2
-            if Standing(d.a) then                                -- ultimo recurso: deita o corpo
-                d.how = d.how .. " deitado"
-                d.a.Mesh.bPauseAnims = true
-                d.a.Mesh:K2_AddLocalRotation({ Pitch = 0, Yaw = 0, Roll = 90 }, false, {}, true)
-                d.a.Mesh:K2_AddRelativeLocation({ X = 0, Y = 0, Z = 12 }, false, {}, true)
+            if d.step == 0 and age >= 0.3 then
+                d.step = 1
+                if Standing(z) then d.how = d.how .. " fisica" else d.how = d.how .. " jogo" end
+            elseif d.step == 1 and age >= 1.2 then
+                d.step = 2
+                if Standing(z) then                                 -- ultimo recurso: deita o corpo a forca
+                    d.how = d.how .. " deitado"
+                    pcall(function()
+                        z.Mesh.bPauseAnims = true
+                        z.Mesh:K2_AddLocalRotation({ Pitch = 0, Yaw = 0, Roll = 90 }, false, {}, true)
+                        z.Mesh:K2_AddRelativeLocation({ X = 0, Y = 0, Z = 12 }, false, {}, true)
+                    end)
+                end
             end
-        end
-        if alive and age < 2.5 then
             keep[#keep + 1] = d
         elseif Dead.lines < 8 then
             Dead.lines = Dead.lines + 1
-            Log("Zumbi morto neste PC (" .. (alive and "caiu por:" .. d.how or "sumiu") .. "): " .. (alive and Body(d.a) or "-"))
+            Log("Zumbi morto neste PC (" .. (alive and "caiu por:" .. tostring(d.how) or "sumiu") .. "): " .. (alive and Body(z) or "-"))
         end
     end
     Dead.list = keep
@@ -1649,6 +1676,10 @@ end
 -- Vigia leve, 20 vezes por segundo: so ve se o host ainda tem corpo.
 local function QuickGuard()
     if lastRole == "cliente" then
+        if #Dead.list > 0 and os.clock() - (Dead.at or 0) >= 0.1 then
+            Dead.at = os.clock()
+            Try("Corpos", WatchBodies)                       -- o jogo desliga a colisao/fisica do corpo: refaz
+        end
         if Me.pc and Valid(Me.pc) then
             SendSpeed(Me.pc)
             local pawn = PawnOf(Me.pc)                -- nasceu agora: liga o andar sem esperar 1 s
@@ -1814,9 +1845,66 @@ local function MarkWeapons()
     if new > 0 then Marked.n = Marked.n + new; Log("Armas preparadas para a rede: " .. Marked.n) end
 end
 
+-- O item que o host joga no chao nasce so neste PC: o jogo cria um pickup novo em
+-- RequestDropAsPickup (via JigMP_OnRequestDropItem) sem marcar o ator para a rede,
+-- entao o amigo nao ve nem pega. Aqui todo pickup criado em tempo de execucao no
+-- host passa a replicar, seja qual for o item (arma, municao, saco de dormir...).
+local Dropped = { n = 0 }
+local function HookDrops()
+    if lastRole ~= "host" then return end
+    local share = function(a)
+        if not Valid(a) then return end
+        pcall(function() if a.bReplicates ~= true then a:SetReplicates(true) end end)
+        pcall(function() a:SetReplicateMovement(true) end)
+        pcall(function() a:SetNetDormancy(0) end)
+        pcall(function() a.bOnlyRelevantToOwner = false end)
+        pcall(function() a:ForceNetUpdate() end)
+    end
+    local isPickup = function(a)
+        if not Valid(a) then return false end
+        local ok, n = pcall(function() return a:GetClass():GetFullName() end)
+        n = tostring(ok and n or "")
+        return n:find("/Game/Inventory/Items/", 1, true) ~= nil and n:find("Pickup", 1, true) ~= nil
+    end
+    if not Dropped.spawn then
+        -- pickup criado por qualquer caminho (inclusive OnMainAdded/SpawnPrimitiveActor)
+        local ok = pcall(RegisterHook, "/Script/Engine.GameplayStatics:FinishSpawningActor", function() end,
+            function(self, actor)
+                if lastRole ~= "host" then return end
+                local good, err = pcall(function()
+                    local a = actor and actor:get()
+                    if not Valid(a) or a.bReplicates == true or not isPickup(a) then return end
+                    share(a)
+                    Dropped.n = Dropped.n + 1
+                end)
+                if not good and not Dropped.warned then Dropped.warned = true; Log("ERRO pickup na rede: " .. tostring(err)) end
+            end)
+        if ok then Dropped.spawn = true end          -- se a funcao nativa faltar, tenta de novo depois
+    end
+    if not Dropped.drop then
+        -- caminho normal do drop: RequestDropAsPickup(ItemInfo, ContainerName, ActorRef)
+        local path = "/Game/JigSInventory/Jigsaw/Components/BP_JigHelperComp.BP_JigHelperComp_C:RequestDropAsPickup"
+        if Valid(StaticFindObject(path)) then
+            local ok = pcall(RegisterHook, path, function(self, itemInfo, container, actorRef)
+                if lastRole ~= "host" then return end
+                local good, err = pcall(function()
+                    local a = actorRef and actorRef:get()
+                    if not Valid(a) then return end
+                    share(a)
+                    Dropped.n = Dropped.n + 1
+                    if Dropped.n == 1 then Log("Pickup largado no chao liberado para a rede: " .. Name(a)) end
+                end)
+                if not good and not Dropped.warned then Dropped.warned = true; Log("ERRO pickup largado: " .. tostring(err)) end
+            end)
+            if ok then Dropped.drop = true end
+        end
+    end
+end
+
 local waitingHost = false
 local function HostTick(localPC, remote)
     Try("Armas", MarkWeapons)
+    Try("Pickups no chao", HookDrops)
     Try("Manter corpo", HookUnpossess)
     Try("Camas", HookBeds)
     Try("Personagem do host", function() KeepHostBody(localPC, remote) end)
