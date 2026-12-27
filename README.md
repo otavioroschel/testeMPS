@@ -1,8 +1,8 @@
-# SurrounDead MP Fix v7.4
+# SurrounDead MP Fix v7.5
 
 Correção não oficial para jogar SurrounDead com amigos. Todo mundo instala **o mesmo pacote**: o mod descobre sozinho se o PC está hospedando ou entrando.
 
-> O jogo ainda não tem co-op oficial. Inventário, zumbis, veículos, morte e save podem falhar para quem entra. **Faça cópia do save antes.** A v6.1 foi confirmada em partida real (corrida, golpe e barra do zumbi); a v7.4 ainda precisa ser confirmada.
+> O jogo ainda não tem co-op oficial. Inventário, zumbis, veículos, morte e save podem falhar para quem entra. **Faça cópia do save antes.** A v6.1 foi confirmada em partida real (corrida, golpe e barra do zumbi); a v7.5 ainda precisa ser confirmada.
 
 ## Instalar e atualizar (um arquivo só)
 
@@ -60,12 +60,19 @@ Junte o `UE4SS.log` do **host** e o de **quem entrou**, antes de reabrir o jogo.
 
 **Janela do UE4SS toda branca:** em `UE4SS-settings.ini`, deixe `GraphicsAPI = dx11` e reabra o jogo.
 
-## v7.4 (em teste: corpos dos zumbis visíveis)
+## v7.5 (em teste: corpos dos zumbis visíveis no chão)
 
 - No PC de quem entrou, o corpo do zumbi morto agora é um cadáver visual com ragdoll próprio: o mod não chama mais a morte nativa do jogo (que escondia o corpo, limpava a colisão e deixava o zumbi em pé ou sumindo). O corpo fica visível e caído no chão por até 5 minutos, como no jogo normal.
 - No host, o corpo do zumbi que largou o loot não é mais marcado como saqueado, e o mod mantém o corpo visível para ele não sumir do chão.
 - O loot continua caindo no chão e sendo compartilhado (v7.3).
 - No log do cliente aparece `Zumbi morto neste PC (...) ... oculto=... visivel=...` para conferir o estado do corpo.
+- Inclui tudo da v7.4: itens dos amigos salvos, corpo reserva quando o do jogo some e ponto da cama por amigo.
+
+## v7.4 (itens salvos, zumbi do amigo, cama)
+
+- **Itens dos amigos:** o mod lia o item no campo errado e não salvava nada (erro da v6.8 à v7.3). Agora salva a cada 5 segundos, espera o amigo terminar de carregar para saber quem é, e devolve tudo na volta. O que não couber cai no chão.
+- **Zumbi no PC do amigo:** ao morrer, o zumbi afundava no chão no PC do host e levava junto o que o amigo recebia. Agora fica onde morreu, e o loot nasce em cima. Se o corpo não aparecer direito no PC do amigo, o mod põe um igual no lugar.
+- **Cama:** o ponto marcado por um amigo fica só para ele e não troca o do host.
 
 ## v7.3 (em teste: loot do zumbi no chão)
 

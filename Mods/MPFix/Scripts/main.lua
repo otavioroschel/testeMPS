@@ -1,4 +1,4 @@
--- MPFix v7.4 - SurrounDead (UE 5.6)
+-- MPFix v7.5 - SurrounDead (UE 5.6)
 -- Baseado no SurrounDead-MP-Fix de Seebrasse345 (MIT).
 -- O MESMO arquivo serve para o host e para quem entra: o papel e detectado sozinho.
 --
@@ -6,7 +6,7 @@
 -- jogo (o nome exposto e K2_GetPawn). O mod nunca via o personagem que criava e
 -- fazia outro a cada 9 segundos.
 
-local VERSION = "7.4"
+local VERSION = "7.5"
 
 local Config = {
     LoopMs = 1000,          -- intervalo da checagem
@@ -227,11 +227,11 @@ local function HookGame(path, label, fn)
     local f = StaticFindObject(path)
     if not Valid(f) or Hooked[path] == Addr(f) then return end
     Hooked[path] = Addr(f)
-    RegisterHook(path, function(...)
+    local done = pcall(RegisterHook, path, function(...)
         local ok, err = pcall(fn, ...)
         if not ok and not Hooked[label] then Hooked[label] = true; Log("ERRO " .. label .. ": " .. tostring(err)) end
     end)
-    Log("Acompanhando: " .. label)
+    if done then Log("Acompanhando: " .. label) else Hooked[path] = nil end   -- ainda carregando: tenta de novo depois
 end
 
 -- Vida dos zumbis: o jogo so guarda no host. "id,x,y,z,vida,max;..."
@@ -242,7 +242,12 @@ local function Dist2(l, x, y, z) return (l.X - x) ^ 2 + (l.Y - y) ^ 2 + (l.Z - z
 
 -- So em quem entra. A morte do zumbi (cair, virar corpo, liberar o saque) roda so no
 -- host: aqui ele ficava em pe, parado e sem saque. Roda a mesma funcao do jogo neste PC.
-local Dead = { list = {}, seen = {}, lines = 0 }
+local Dead = { list = {}, seen = {}, lines = 0, queue = {}, skip = {}, bodies = {}, stand = 0 }
+function Dead.gone(a)                                   -- apagado pelo jogo, mas ainda na memoria
+    if not Valid(a) then return true end
+    local ok, v = pcall(function() return a:IsActorBeingDestroyed() end)
+    return ok and v == true
+end
 local function Fallen(mesh)
     local ok, v = pcall(function() return mesh:IsAnySimulatingPhysics() end)
     return ok and v == true
@@ -270,8 +275,9 @@ local function Body(z)
         local h = HeadHeight(z)
         local vis = "?"
         pcall(function() vis = tostring(z.Mesh:IsVisible()) end)
-        text = string.format("morto=%s saqueado=%s interage=%s/%s cabeca=%s fisica=%s corpo=%s/%s capsula=%s oculto=%s visivel=%s",
-            tostring(z["IsDead?"]), tostring(z["Looted?"]), Ask(z, "JigCanInteract", "Result"), Ask(z, "AI Can Interact?", "Can Interact"),
+        text = string.format("apagado=%s modelo=%s morto=%s saqueado=%s interage=%s/%s cabeca=%s fisica=%s corpo=%s/%s capsula=%s oculto=%s visivel=%s",
+            tostring(Dead.gone(z)), tostring(Valid(z.Mesh:GetSkeletalMeshAsset())), tostring(z["IsDead?"]), tostring(z["Looted?"]),
+            Ask(z, "JigCanInteract", "Result"), Ask(z, "AI Can Interact?", "Can Interact"),
             h and string.format("%.0f", h) or "?", tostring(Fallen(z.Mesh)), tostring(z.Mesh:GetCollisionEnabled()),
             z.Mesh:GetCollisionProfileName():ToString(), tostring(z.CapsuleComponent:GetCollisionEnabled()),
             tostring(z.bHidden), vis)
@@ -320,8 +326,8 @@ end
 
 local function KillHere(zombie)
     local key = Addr(zombie)
-    if Dead.seen[key] then return end
-    Dead.seen[key] = true
+    if Same(Dead.seen[key], zombie) or Dead.gone(zombie) then return end
+    Dead.seen[key] = zombie
     local d = { a = zombie, key = key, at = os.clock(), step = 0, how = "", next = 0 }
     zombie["IsDead?"] = true
     pcall(function() zombie.CharacterMovement:DisableMovement() end)
@@ -344,8 +350,10 @@ local function WatchBodies()
     if #Dead.list == 0 then return end
     local keep, now = {}, os.clock()
     for _, d in ipairs(Dead.list) do
-        local z, alive, age = d.a, Valid(d.a), now - d.at
-        if alive and age < BODY_KEEP then
+        local z, alive, age = d.a, not Dead.gone(d.a), now - d.at
+        if Dead.skip[d.key] then
+            -- o corpo do jogo foi trocado pelo corpo reserva (Dead.watch)
+        elseif alive and age < BODY_KEEP then
             if now >= (d.next or 0) then
                 d.next = now + (age < 20 and 0.1 or 1)
                 Ragdoll(z, d)                                    -- mostra, religa colisao e fisica
@@ -386,6 +394,128 @@ local function WatchBodies()
     Dead.list = keep
 end
 
+-- O corpo que o host mandou: se o zumbi deste PC nao cair direito (ou for apagado), o mod
+-- poe no lugar um corpo com o MESMO modelo e a mesma roupa, que cai com a fisica do jogo.
+Dead.tag = "MPFIXB|"
+function Dead.mail(text)
+    local id, x, y, z, yaw, mesh, mats = text:match("^(%d+)|(-?%d+),(-?%d+),(-?%d+),(-?%d+)|(/Game/[^|]+)|(.*)$")
+    if not id or #Dead.bodies > 40 then return end
+    Dead.bodies[#Dead.bodies + 1] = { id = id, X = tonumber(x), Y = tonumber(y), Z = tonumber(z), yaw = tonumber(yaw), mesh = mesh, mats = mats, at = os.clock() }
+end
+
+function Dead.asset(path)
+    local o = StaticFindObject(path)
+    if not Valid(o) then pcall(function() LoadAsset(path) end); o = StaticFindObject(path) end
+    return Valid(o) and o or nil
+end
+
+function Dead.standIn(b, me)
+    local asset, class = Dead.asset(b.mesh), StaticFindObject("/Script/Engine.SkeletalMeshActor")
+    if not asset or not Valid(class) then return nil, "modelo nao encontrado" end
+    local a = me:GetWorld():SpawnActor(class, { X = b.X, Y = b.Y, Z = b.Z + 5 }, { Pitch = 0, Yaw = b.yaw, Roll = 0 })
+    if not Valid(a) then return nil, "nao criou" end
+    local c = a.SkeletalMeshComponent
+    c:SetSkeletalMeshAsset(asset)
+    local slot = 0
+    for path in (b.mats .. ","):gmatch("([^,]*),") do
+        local m = path ~= "" and Dead.asset(path)
+        if m then c:SetMaterial(slot, m) end
+        slot = slot + 1
+    end
+    c:SetCollisionProfileName(FName("Ragdoll"), true)
+    c:SetCollisionEnabled(3)
+    c:SetCollisionResponseToChannel(0, 2)                -- para no chao
+    c:SetCollisionResponseToChannel(1, 2)
+    c:SetCollisionResponseToChannel(2, 0)                -- pessoas atravessam
+    c:SetAllBodiesSimulatePhysics(true)
+    c:SetSimulatePhysics(true)
+    a:SetLifeSpan(120)
+    return a, Fallen(c) and "caindo" or "SEM FISICA"
+end
+
+function Dead.watch(me)
+    if #Dead.bodies == 0 or not Valid(me) then return end
+    local keep, now = {}, os.clock()
+    for _, b in ipairs(Dead.bodies) do
+        local age = now - b.at
+        if age < 0.6 then keep[#keep + 1] = b
+        else
+            local z = b.real
+            if not z then
+                z = Herd.bound[b.id]
+                if Dead.gone(z) then
+                    z = nil
+                    for _, a in ipairs(FindAllOf(ZOMBIE) or {}) do
+                        if not Dead.gone(a) and a["IsDead?"] == true and Dist2(a:K2_GetActorLocation(), b.X, b.Y, b.Z) < 300 ^ 2 then z = a; break end
+                    end
+                end
+                b.real = z
+            end
+            local good = false
+            if z and not Dead.gone(z) then
+                pcall(function()
+                    local l = z.Mesh:K2_GetComponentLocation()
+                    good = Fallen(z.Mesh) and Valid(z.Mesh:GetSkeletalMeshAsset()) and l.Z > b.Z - 400
+                end)
+            end
+            if good then
+                if age < 25 then keep[#keep + 1] = b end   -- caiu sozinho; so vigia para nao sumir
+                if not b.told and Dead.stand < 12 then b.told, Dead.stand = true, Dead.stand + 1; Log("Corpo do zumbi: o do jogo caiu certo") end
+            else
+                if z and not Dead.gone(z) then
+                    Dead.skip[Addr(z)] = true
+                    pcall(function() z:SetActorHiddenInGame(true) end)
+                    pcall(function() z.Mesh:SetVisibility(false, true) end)
+                end
+                local ok, a, how = pcall(Dead.standIn, b, me)
+                if Dead.stand < 12 then
+                    Dead.stand = Dead.stand + 1
+                    Log("Corpo do zumbi: posto pelo mod (" .. (ok and tostring(how) or "ERRO " .. tostring(a):sub(-150)) .. ") | o do jogo: "
+                        .. (z and Body(z) or "nao existe neste PC"))
+                end
+            end
+        end
+    end
+    Dead.bodies = keep
+end
+
+-- Host: zumbi morto para onde morreu. O corpo sem colisao caia pelo chao (15 m em 3 s) e
+-- levava junto o que o amigo recebe: o zumbi dele afundava e o loot nascia debaixo da terra.
+local Grave = { done = {}, spot = {}, n = 0 }
+function Grave.material(m)
+    for _ = 1, 4 do
+        if not Valid(m) then return "" end
+        local path = m:GetFullName():match("(/Game/[^%s:]+)$")
+        if path then return path end
+        m = m.Parent
+    end
+    return ""
+end
+
+function Grave.bury(z, remote)
+    local key = Addr(z)
+    if Same(Grave.done[key], z) then
+        if z.CharacterMovement.MovementMode ~= 0 then z.CharacterMovement:DisableMovement() end
+        return
+    end
+    Grave.done[key] = z
+    local l, m = z:K2_GetActorLocation(), z.Mesh:K2_GetComponentLocation()
+    if l.Z < m.Z - 150 then l = { X = m.X, Y = m.Y, Z = m.Z + 60 }; z:K2_SetActorLocation(l, false, {}, true) end
+    Grave.spot[key] = { X = l.X, Y = l.Y, Z = l.Z }
+    pcall(function() z.CharacterMovement:StopMovementImmediately() end)
+    z.CharacterMovement:DisableMovement()
+    pcall(function() z.bAlwaysRelevant = true; z:SetNetDormancy(0); z:ForceNetUpdate() end)
+    local asset = z.Mesh:GetSkeletalMeshAsset()
+    local mesh = Valid(asset) and asset:GetFullName():match("(/Game/%S+)$")
+    if not mesh then return end
+    local mats = {}
+    pcall(function() z.Mesh.OverrideMaterials:ForEach(function(i, e) if i <= 5 then mats[i] = Grave.material(e:get()) end end) end)
+    if not Herd.id[key] then Herd.last = Herd.last + 1; Herd.id[key] = Herd.last end
+    local text = string.format("%s%d|%d,%d,%d,%d|%s|%s", Dead.tag, Herd.id[key], math.floor(m.X), math.floor(m.Y), math.floor(m.Z),
+        math.floor(z.Mesh:K2_GetComponentRotation().Yaw), mesh, table.concat(mats, ","))
+    for _, pc in ipairs(remote) do pc:ClientMessage(text, FName("Event"), 0.0) end
+end
+
 -- Host: anota como fica um zumbi morto de verdade, para comparar com o PC do amigo.
 local Model = { lines = 0, seen = {} }
 local function NoteBody(z, key, hp)
@@ -420,7 +550,7 @@ local function ApplyZombieLife(text)
     for id, x, y, z, hp, max in text:gmatch("(%d+),(-?%d+),(-?%d+),(-?%d+),(-?%d+),(-?%d+)") do
         x, y, z, hp, max = tonumber(x), tonumber(y), tonumber(z), tonumber(hp), tonumber(max)
         local zombie = Herd.bound[id]
-        if not Valid(zombie) or Dist2(zombie:K2_GetActorLocation(), x, y, z) > 800 ^ 2 then
+        if Dead.gone(zombie) or Dist2(zombie:K2_GetActorLocation(), x, y, z) > 800 ^ 2 then
             Herd.bound[id], zombie = nil, nil
             if not list then
                 list, taken = FindAllOf(ZOMBIE) or {}, {}
@@ -428,7 +558,7 @@ local function ApplyZombieLife(text)
             end
             local near = 300 ^ 2
             for _, a in ipairs(list) do
-                if Valid(a) and not taken[Addr(a)] then
+                if not Dead.gone(a) and not taken[Addr(a)] then
                     local d = Dist2(a:K2_GetActorLocation(), x, y, z)
                     if d < near then zombie, near = a, d end
                 end
@@ -497,6 +627,15 @@ local function HookGifts()
 end
 
 local function HookFight(role)
+    HookGame("/Game/AI/Zombies/BP_MasterZombie.BP_MasterZombie_C:Death", "morte do zumbi", function(self)
+        if lastRole ~= "host" then return end
+        local _, remote = Controllers()
+        if #remote > 0 then Grave.bury(self:get(), remote) end
+    end)
+    HookGame("/Game/AI/Zombies/BP_MasterZombie.BP_MasterZombie_C:OnRep_IsDead?", "aviso de morte", function(self)
+        local z = self:get()
+        if lastRole == "cliente" and z["IsDead?"] == true and #Dead.queue < 40 then Dead.queue[#Dead.queue + 1] = z end
+    end)
     HookGifts()
     if role == "host" then
         for _, fn in ipairs({ "ReceiveAnyDamage", "Client_HitEffects", "Client_CameraShake" }) do
@@ -693,6 +832,7 @@ local function HookMail(role)
                     if OnKeepDown then OnKeepDown(text:sub(#MAIL_KEEP + 1)) end
                     return
                 end
+                if text:sub(1, #Dead.tag) == Dead.tag then Dead.mail(text:sub(#Dead.tag + 1)); return end
                 if text:sub(1, #MAIL_DOWN) ~= MAIL_DOWN then return end
                 Mail.pc = self:get()
                 ApplyZombieLife(text:sub(#MAIL_DOWN + 1))
@@ -739,7 +879,7 @@ end
 
 -- Host, 4 vezes por segundo: primeiro os zumbis cuja vida mudou, depois o resto em rodizio.
 local function ShareZombies(remote)
-    local out, seen, rest = {}, {}, {}
+    local out, seen, rest, buried = {}, {}, {}, 0
     local function add(e)
         if not Herd.id[e.key] then Herd.last = Herd.last + 1; Herd.id[e.key] = Herd.last end
         local l = e.a:K2_GetActorLocation()
@@ -751,6 +891,8 @@ local function ShareZombies(remote)
         if dmg then
             local e = { a = a, key = Addr(a), hp = math.floor(dmg.CurrentHealth + 0.5), max = math.floor(dmg.MaxHealth + 0.5) }
             NoteBody(a, e.key, e.hp)
+            if e.hp > 0 then Grave.done[e.key] = nil
+            elseif Same(Grave.done[e.key], a) or buried < 4 then buried = buried + 1; Try("Corpo do zumbi", function() Grave.bury(a, remote) end) end
             if Herd.hp[e.key] ~= e.hp and #out < 12 then add(e)
             else seen[e.key] = Herd.hp[e.key]; rest[#rest + 1] = e end
         end
@@ -774,6 +916,7 @@ local Keep = { name = Mail.names, hold = {}, last = {}, told = {}, uploaded = {}
 local modDir = (debug.getinfo(1, "S").source or ""):match("^@?(.*[\\/])[Ss]cripts[\\/]") or "Mods\\MPFix\\"
 local C_ITEMS, C_UID = "ContainerItems_16_16E3D87B4C0AC5D6C9C861B96B5ABA8B", "ReplicationUID_23_EB27D09649B6E02591DCA98708B06332"
 local I_ID, I_COUNT = "ItemID_28_01CA27D84AF7D1014D9E2E83894C1848", "Count_8_DD79AF2A46126A338C8DCCB4616D91CD"
+Keep.info = "ItemInfo_25_937A083B4BD3D9B590E0A69C76A4F6F7"      -- os dados do item ficam DENTRO deste campo
 local I_DUR, S_NAME = "Durability_22_A3557C454274D193D47AB9B71FB0C0CA", "ContainerName_13_2E875F304DF2B4B31A44F98C299C3982"
 
 local function KeepPath(name, old) return modDir .. "amigo_" .. name .. (old and "_anterior" or "") .. ".txt" end
@@ -789,7 +932,7 @@ local function EachItem(pawn, each)
         local c = e:get()
         local where = names[Guid(c[C_UID])] or "-"
         c[C_ITEMS]:ForEach(function(_, i)
-            local item = i:get()
+            local item = i:get()[Keep.info]
             local id = item[I_ID]
             local path = Valid(id) and id:GetFullName():match("(/Game/%S+)$")
             if path then each(path, item, where) end
@@ -807,8 +950,8 @@ end
 
 local function KeepItems(key, pawn, st, pc)
     local name, now = Keep.name[key], os.clock()
-    if not name or Keep.hold[name] or not st.acked or now - st.readyAt < 25 then return end
-    if now - (Mail.heard[key] or -100) > 5 or now - (st.keptAt or -100) < 15 then return end
+    if not name or Keep.hold[name] or st.later or not st.acked or now - st.readyAt < 10 then return end
+    if now - (Mail.heard[key] or -100) > 5 or now - (st.keptAt or -100) < 5 then return end
     st.keptAt = now
     local list = ReadItems(pawn)
     if #list == 0 then return end
@@ -1055,46 +1198,57 @@ local function GiveGifts()
 end
 
 -- Devolve antes de o amigo receber o personagem: o jogo manda tudo junto, como os itens iniciais.
+function Keep.count(pawn)
+    local n = 0
+    EachItem(pawn, function(_, item) n = n + item[I_COUNT] end)
+    return n
+end
+
 local function GiveItems(pawn, list)
     local jig = Obj(pawn, "BP_JigMultiplayer")
     if not jig then return 0 end
-    local start, why = #ReadItems(pawn), nil
-    local placed = start
+    local why, back, floor, lost, have = nil, 0, 0, {}, Keep.count(pawn)
+    -- devolve quantos entraram de verdade (o jogo pode juntar numa pilha que ja existe)
     local function put(label, fn)
         local ok, err = pcall(fn)
         if not ok and not why then why = label .. ": " .. tostring(err):sub(-110) end
-        local n = #ReadItems(pawn)
-        local worked = n > placed
-        placed = math.max(placed, n)
-        return worked
+        local n = Keep.count(pawn)
+        local got = math.max(0, n - have)
+        have = n
+        return got, ok
     end
-    table.sort(list, function(a, b) return a.where ~= "-" and b.where == "-" end)
-    local lost = {}
+    table.sort(list, function(a, b) return a.where ~= "-" and b.where == "-" end)   -- mochila antes do que vai dentro
     for _, it in ipairs(list) do
-        local asset = FindAsset(it.path)
-        local done = false
-        if Valid(asset) then
+        local asset, left = FindAsset(it.path), it.count
+        if asset then
             if it.where ~= "-" then
-                done = put("no lugar", function() CallFit(jig, "AddItemToContainerByName", 6, FName(it.where), asset, it.count, true, nil, 0) end)
+                left = left - put("no lugar", function() CallFit(jig, "AddItemToContainerByName", 6, FName(it.where), asset, left, true, nil, 0) end)
             end
-            done = done or put("solto", function() CallFit(jig, "AddNewItemSomewhere", 6, asset, it.count, nil, 0, false, FName("None")) end)
+            if left > 0 then
+                left = left - put("solto", function() CallFit(jig, "AddNewItemSomewhere", 6, asset, left, nil, 0, false, FName("None")) end)
+            end
+            if left > 0 and back > 0 then                       -- nao coube: cai no chao, nao some
+                local _, ok = put("no chao", function() CallFit(jig, "AddNewItemSomewhere", 6, asset, left, nil, 0, true, FName("None")) end)
+                if ok then left = 0; floor = floor + 1 end
+            end
         end
-        if not done then lost[#lost + 1] = it.path:match("([^%.]+)$") end
+        if left < it.count then back = back + 1 end
+        if left > 0 then lost[#lost + 1] = it.path:match("([^%.]+)$") end
     end
-    local left = {}
-    for _, it in ipairs(list) do left[#left + 1] = it end
+    local pending = {}
+    for _, it in ipairs(list) do pending[#pending + 1] = it end
     EachItem(pawn, function(path, item)
-        for i, it in ipairs(left) do
+        for i, it in ipairs(pending) do
             if it.path == path then
                 pcall(function() item[I_DUR].X = it.dur end)
-                table.remove(left, i)
+                table.remove(pending, i)
                 return
             end
         end
     end)
-    Log(string.format("Itens devolvidos: %d de %d%s%s", placed - start, #list, #lost > 0 and " | faltou: " .. table.concat(lost, ", "):sub(1, 150) or "",
-        why and " | " .. why or ""))
-    return placed - start
+    Log(string.format("Itens devolvidos: %d de %d%s%s%s", back, #list, floor > 0 and " | no chao: " .. floor or "",
+        #lost > 0 and " | faltou: " .. table.concat(lost, ", "):sub(1, 150) or "", why and " | " .. why or ""))
+    return back
 end
 
 ------------------------------------------------------------------ MORTE
@@ -1445,6 +1599,8 @@ local function OnBed(self, option, by)
         if Same(pc, who) or Same(PawnOf(pc), who) then owner = pc end
     end
     if Beds.lines < 8 then Beds.lines = Beds.lines + 1; Log("Cama usada por " .. (owner and Name(owner) or "voce") .. ": " .. tag) end
+    Beds.use = { owner = owner, at = os.clock() }
+    Beds.pair()
     if owner and tag:lower():find("spawn", 1, true) then
         local l = bed:K2_GetActorLocation()
         Beds.own[Addr(owner)] = { X = l.X, Y = l.Y, Z = l.Z }
@@ -1452,7 +1608,39 @@ local function OnBed(self, option, by)
     end
 end
 
+-- O jogo marca o ponto sempre no jogador numero 1 (o host). Se quem usou a cama foi um
+-- amigo, o ponto vai para ele e o do host volta a ser o que era.
+function Beds.pair()
+    local mark, use = Beds.mark, Beds.use
+    if not mark or not use or math.abs(mark.at - use.at) > 0.3 then return end
+    Beds.mark, Beds.use = nil, nil
+    if not Valid(use.owner) then return end
+    Beds.own[Addr(use.owner)] = mark.loc
+    local h = Beds.host
+    if h and Valid(h.pc) then
+        pcall(function()
+            local t = h.pc.RespawnLoc.Translation
+            t.X, t.Y, t.Z = h.X, h.Y, h.Z
+            h.pc.RespawnPointEnabled = h.on
+        end)
+    end
+    Log("Ponto de renascimento de " .. Name(use.owner) .. " marcado na cama dele")
+end
+
 local function HookBeds()
+    if Beds.pc and Valid(Beds.pc) and not Beds.mark then       -- guarda o ponto do host
+        pcall(function()
+            local t = Beds.pc.RespawnLoc.Translation
+            Beds.host = { pc = Beds.pc, on = Beds.pc.RespawnPointEnabled, X = t.X, Y = t.Y, Z = t.Z }
+        end)
+    end
+    if Beds.mark and os.clock() - Beds.mark.at > 1 then Beds.mark = nil end
+    HookGame("/Game/Blueprints/Components/BedComponent.BedComponent_C:SetSpawnPoint", "ponto na cama", function(self)
+        if lastRole ~= "host" then return end
+        local l = self:get():GetOwner():K2_GetActorLocation()
+        Beds.mark = { at = os.clock(), loc = { X = l.X, Y = l.Y, Z = l.Z } }
+        Beds.pair()
+    end)
     local dir = "/Game/Blueprints/BuildingSystem/Actors/Furniture/"
     for _, path in ipairs({ dir .. "Buildable_Bed.Buildable_Bed_C", dir .. "Buildable_SleepingBag.Buildable_SleepingBag_C",
         "/Game/Blueprints/Other/Objects/BP_SleepingBag.BP_SleepingBag_C" }) do
@@ -1603,7 +1791,7 @@ local function GiveCharacter(pc, st, hostPawn)
         pawn = Try("SpawnActor", function()
             local where = st.vanished and { X = st.loc.X, Y = st.loc.Y, Z = st.loc.Z + 20 } or st.deadAt and RespawnPoint(hostPawn, hostPawn:K2_GetActorLocation(), pc, Me.pc) or SpawnPoint(hostPawn, st.attempts)
             local key = Addr(pc)
-            local list = (st.vanished or not st.had and not st.returned) and LoadItems(key) or nil
+            local list = not st.noGive and (st.vanished or not st.had and not st.returned) and LoadItems(key) or nil
             local fromApp = false
             if not list and not st.vanished and not st.had and not st.returned then
                 list = Keep.uploaded[key]            -- host sem o arquivo dele: usa o AppData do amigo
@@ -1622,9 +1810,8 @@ local function GiveCharacter(pc, st, hostPawn)
                         end
                         return new
                     end
-                    Keep.hold[name] = true              -- nao grava por cima do que nao voltou
-                    Log("AVISO: nao consegui devolver os itens de " .. tostring(name) .. "; o arquivo ficou guardado. " .. (ok and "" or tostring(given):sub(-120)))
-                    new:K2_DestroyActor()
+                    st.later = { list = list, at = os.clock() + 2, tries = 0, err = not ok and tostring(given):sub(-120) or "" }
+                    return new                          -- o inventario ainda nao abriu: devolve daqui a pouco
                 end
             end
             return SpawnWithKit(hostPawn, where)
@@ -1693,6 +1880,21 @@ local function CheckRemote(pc, hostPawn)
         Try("Movimento suave", function() TrustMovement(pc, pawn) end)
         if now - st.readyAt < Config.MoveWatch then
             Try("Movimento", function() FixMovement(pawn) end)
+        end
+        if st.later and st.acked and now >= st.later.at then
+            local l = st.later
+            l.tries, l.at = l.tries + 1, now + 2
+            local ok, given = pcall(GiveItems, pawn, l.list)
+            if ok and given > 0 then st.later = nil; WearTick(true)
+            elseif l.tries >= 3 then
+                local name = Keep.name[key] or "?"
+                Keep.hold[name], st.later, st.noGive = true, nil, true    -- nao grava por cima do que nao voltou
+                Log("AVISO: nao consegui devolver os itens de " .. name .. "; o arquivo ficou guardado. " .. (ok and l.err or tostring(given):sub(-120)))
+                local at = st.loc or pawn:K2_GetActorLocation()
+                pawn:K2_DestroyActor()                       -- volta com os itens iniciais
+                st.spawned, st.ready, st.loc = nil, nil, at
+                return
+            end
         end
         Try("Itens", function() ShareHeld(pawn) end)
         Try("Vida", function() WatchLife(pawn) end)
@@ -1764,7 +1966,11 @@ local function CheckRemote(pc, hostPawn)
     end
     st.quiet = nil
     -- espera o PC dele dizer quem e, para achar os itens guardados
-    if not st.had and not Keep.name[key] and now - st.seen < 12 then return end
+    if Mail.heard[key] then st.heardAt = st.heardAt or now end
+    if Keep.name[key] then st.namedAt = st.namedAt or now end
+    if not st.had and not Keep.name[key] and now - st.seen < 45 and not (st.heardAt and now - st.heardAt > 6) then return end
+    -- host sem o arquivo dele: da tempo de chegar a copia que ele guarda no proprio PC
+    if not st.had and st.namedAt and now - st.namedAt < 4 and not Keep.uploaded[key] and not LoadItems(key) then return end
     GiveCharacter(pc, st, hostPawn)
 end
 
@@ -1882,6 +2088,11 @@ local KeepHostBodies
 -- Vigia leve, 20 vezes por segundo: so ve se o host ainda tem corpo.
 local function QuickGuard()
     if lastRole == "cliente" then
+        while #Dead.queue > 0 do
+            local z = table.remove(Dead.queue, 1)
+            Try("Morte do zumbi", function() KillHere(z) end)
+        end
+        Try("Corpo no lugar", function() Dead.watch(Me.char) end)
         if #Dead.list > 0 and os.clock() - (Dead.at or 0) >= 0.1 then
             Dead.at = os.clock()
             Try("Corpos", WatchBodies)                       -- o jogo desliga a colisao/fisica do corpo: refaz
@@ -2160,6 +2371,17 @@ local function CorpseLoot(z)
     return out
 end
 
+-- Item do zumbi que nasceu afundado sobe para onde o zumbi morreu.
+function Loot.lift(a, spot)
+    if not spot or not Valid(a) then return end
+    local l = a:K2_GetActorLocation()
+    if l.Z > spot.Z - 140 then return end
+    Loot.lifted = (Loot.lifted or 0) + 1
+    local side = Loot.lifted % 5
+    a:K2_SetActorLocation({ X = spot.X + side * 14 - 28, Y = spot.Y + side * 9 - 18, Z = spot.Z - 40 }, false, {}, true)
+    if Loot.lifted <= 5 then Log(string.format("Loot do zumbi estava %.0f cm abaixo; trazido para cima", spot.Z - l.Z)) end
+end
+
 local function DropCorpseLoot(hostPawn)
     if not IsPlayerCharacter(hostPawn) or IsDead(hostPawn) then return end
     local hostJig = Obj(hostPawn, "BP_JigMultiplayer")
@@ -2282,7 +2504,7 @@ local function HostTick(localPC, remote)
             function(self, uid, from, actorRef)
                 if lastRole ~= "host" then return end
                 local a = actorRef and actorRef:get()
-                if IsPickup(a) then SharePickup(a); Dropped.n = Dropped.n + 1 end
+                if IsPickup(a) then Loot.lift(a, Grave.spot[Addr(self:get())]); SharePickup(a); Dropped.n = Dropped.n + 1 end
             end)
         if #remote > 0 then DropCorpseLoot(PawnOf(localPC)) end
         Try("Corpos do host", KeepHostBodies)
@@ -2292,7 +2514,7 @@ local function HostTick(localPC, remote)
     Try("Camas", HookBeds)
     Try("Personagem do host", function() KeepHostBody(localPC, remote) end)
     Try("Mortes", function() WatchDeaths(localPC) end)
-    Me.pc = localPC
+    Me.pc, Beds.pc = localPC, localPC
     Me.safe = #remote > 0 and SafeRespawn or nil
     if #remote > 0 and Valid(Me.char) and IsDead(Me.char) and not (Valid(PawnOf(localPC)) and not IsDead(PawnOf(localPC))) then
         Try("Mouse na morte", function() DeathMouse(localPC) end)
