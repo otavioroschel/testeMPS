@@ -1,4 +1,4 @@
--- MPFix v7.2 - SurrounDead (UE 5.6)
+-- MPFix v7.3 - SurrounDead (UE 5.6)
 -- Baseado no SurrounDead-MP-Fix de Seebrasse345 (MIT).
 -- O MESMO arquivo serve para o host e para quem entra: o papel e detectado sozinho.
 --
@@ -6,7 +6,7 @@
 -- jogo (o nome exposto e K2_GetPawn). O mod nunca via o personagem que criava e
 -- fazia outro a cada 9 segundos.
 
-local VERSION = "7.2"
+local VERSION = "7.3"
 
 local Config = {
     LoopMs = 1000,          -- intervalo da checagem
@@ -2033,22 +2033,23 @@ end
 -- entao o amigo nao ve nem pega. Aqui todo pickup criado em tempo de execucao no
 -- host passa a replicar, seja qual for o item (arma, municao, saco de dormir...).
 local Dropped = { n = 0 }
+local function SharePickup(a)
+    if not Valid(a) then return end
+    pcall(function() if a.bReplicates ~= true then a:SetReplicates(true) end end)
+    pcall(function() a:SetReplicateMovement(true) end)
+    pcall(function() a:SetNetDormancy(0) end)
+    pcall(function() a.bOnlyRelevantToOwner = false end)
+    pcall(function() a:ForceNetUpdate() end)
+end
+local function IsPickup(a)
+    if not Valid(a) then return false end
+    local ok, n = pcall(function() return a:GetClass():GetFullName() end)
+    n = tostring(ok and n or "")
+    return n:find("/Game/Inventory/Items/", 1, true) ~= nil and n:find("Pickup", 1, true) ~= nil
+end
+
 local function HookDrops()
     if lastRole ~= "host" then return end
-    local share = function(a)
-        if not Valid(a) then return end
-        pcall(function() if a.bReplicates ~= true then a:SetReplicates(true) end end)
-        pcall(function() a:SetReplicateMovement(true) end)
-        pcall(function() a:SetNetDormancy(0) end)
-        pcall(function() a.bOnlyRelevantToOwner = false end)
-        pcall(function() a:ForceNetUpdate() end)
-    end
-    local isPickup = function(a)
-        if not Valid(a) then return false end
-        local ok, n = pcall(function() return a:GetClass():GetFullName() end)
-        n = tostring(ok and n or "")
-        return n:find("/Game/Inventory/Items/", 1, true) ~= nil and n:find("Pickup", 1, true) ~= nil
-    end
     if not Dropped.spawn then
         -- pickup criado por qualquer caminho (inclusive OnMainAdded/SpawnPrimitiveActor)
         local ok = pcall(RegisterHook, "/Script/Engine.GameplayStatics:FinishSpawningActor", function() end,
@@ -2056,8 +2057,8 @@ local function HookDrops()
                 if lastRole ~= "host" then return end
                 local good, err = pcall(function()
                     local a = actor and actor:get()
-                    if not Valid(a) or a.bReplicates == true or not isPickup(a) then return end
-                    share(a)
+                    if not Valid(a) or a.bReplicates == true or not IsPickup(a) then return end
+                    SharePickup(a)
                     Dropped.n = Dropped.n + 1
                 end)
                 if not good and not Dropped.warned then Dropped.warned = true; Log("ERRO pickup na rede: " .. tostring(err)) end
@@ -2073,7 +2074,7 @@ local function HookDrops()
                 local good, err = pcall(function()
                     local a = actorRef and actorRef:get()
                     if not Valid(a) then return end
-                    share(a)
+                    SharePickup(a)
                     Dropped.n = Dropped.n + 1
                     if Dropped.n == 1 then Log("Pickup largado no chao liberado para a rede: " .. Name(a)) end
                 end)
@@ -2084,10 +2085,161 @@ local function HookDrops()
     end
 end
 
+------------------------------------------------------------------ LOOT DOS ZUMBIS NO CHAO
+-- No jogo o loot do zumbi morto fica no inventario Jig do corpo (aba SAQUE), que so
+-- existe no host: no PC do amigo o corpo nao abre. Com amigos na partida, assim que
+-- um zumbi com loot morre o host derruba esses itens pelo caminho nativo do jogo
+-- (HandleServerDropRequest no componente do zumbi chama o JigMP_OnRequestDropItem do
+-- proprio dono, que cria o pickup no chao), marca o corpo como saqueado e garante
+-- que os pickups entrem na rede para todos verem e pegarem.
+local Loot = {
+    info = "ItemInfo_25_937A083B4BD3D9B590E0A69C76A4F6F7",     -- ContainerPickupsInfo.ItemInfo (RepItemInfo)
+    uid = "UniqueServerID_37_C49AE0DA449ACAE3BE4633A263303B68", -- ContainerPickupsInfo.UniqueServerID (Guid)
+    comp = "BP_JigPickupComponent_C",                          -- componente de todo pickup do chao
+    wait = {}, done = {}, lines = 0, total = 0, warns = 0,
+}
+
+local function Field(o, k)
+    if o == nil then return nil end
+    local ok, v = pcall(function() return o[k] end)
+    if ok then return v end
+    return nil
+end
+
+-- Itens que ainda estao no corpo: lista de { uid, count, name }.
+local function CorpseLoot(z)
+    local out, jig = {}, Obj(z, "BP_JigMultiplayer")
+    if not jig then return out end
+    pcall(function()
+        jig.MainJigContainers:ForEach(function(_, e)
+            local c = e:get()
+            c[C_ITEMS]:ForEach(function(_, i)
+                local item = i:get()
+                local info = Field(item, Loot.info)
+                local function get(k)
+                    local v = Field(item, k)
+                    if v == nil then v = Field(info, k) end
+                    return v
+                end
+                local uid, id = get(Loot.uid), get(I_ID)
+                if uid ~= nil and Valid(id) then
+                    local path = id:GetFullName():match("(/Game/%S+)$") or ""
+                    out[#out + 1] = {
+                        uid = { A = uid.A, B = uid.B, C = uid.C, D = uid.D },
+                        count = tonumber(get(I_COUNT)) or 1,
+                        name = path:match("([^/%.]+)%.[^/%.]+$") or path:match("([^/]+)$") or "item",
+                    }
+                end
+            end)
+        end)
+    end)
+    return out
+end
+
+local function DropCorpseLoot(hostPawn)
+    if not IsPlayerCharacter(hostPawn) or IsDead(hostPawn) then return end
+    local hostJig = Obj(hostPawn, "BP_JigMultiplayer")
+    if not hostJig then return end
+    local now = os.clock()
+    if now - (Loot.pruned or -1000) > 60 then
+        Loot.pruned = now
+        for k, a in pairs(Loot.done) do if not Valid(a) then Loot.done[k] = nil end end
+    end
+    -- pickups novos perto do corpo (ou do host) entram na rede mesmo se o gancho falhar
+    local function shareNear(z)
+        local spots, n = {}, 0
+        pcall(function() spots[#spots + 1] = z:K2_GetActorLocation() end)
+        pcall(function() spots[#spots + 1] = hostPawn:K2_GetActorLocation() end)
+        if #spots == 0 then return 0 end
+        for _, c in ipairs(FindAllOf(Loot.comp) or {}) do
+            if Valid(c) then
+                local a
+                pcall(function() a = c:GetOwner() end)
+                if IsPickup(a) and a.bReplicates ~= true then
+                    local l, near = a:K2_GetActorLocation(), false
+                    for i = 1, #spots do
+                        if Dist2(l, spots[i].X, spots[i].Y, spots[i].Z) <= 700 ^ 2 then near = true; break end
+                    end
+                    if near then SharePickup(a); n = n + 1 end
+                end
+            end
+        end
+        return n
+    end
+    local live = {}
+    for _, z in ipairs(FindAllOf(ZOMBIE) or {}) do
+        if Valid(z) then
+            local key = Addr(z)
+            local d = Loot.done[key]
+            if d and not Valid(d) then Loot.done[key], d = nil, nil end
+            if d and Same(d, z) then
+                Loot.wait[key] = nil
+            elseif z["IsDead?"] == true and z["Looted?"] ~= true then
+                local w = Loot.wait[key]
+                if not (w and Same(w.a, z)) then w = { a = z, at = now + 0.5, tries = 0 }; Loot.wait[key] = w end
+                live[key] = w
+                if now >= w.at then
+                    w.tries = w.tries + 1
+                    local items = CorpseLoot(z)
+                    if #items == 0 then
+                        Loot.done[key], Loot.wait[key] = z, nil
+                    else
+                        local jig, err = Obj(z, "BP_JigMultiplayer"), nil
+                        for _, it in ipairs(items) do
+                            local ok, e = pcall(function() jig:HandleServerDropRequest(it.uid, -1, hostJig) end)
+                            if not ok then err = tostring(e); break end
+                        end
+                        local left = CorpseLoot(z)
+                        if #left == 0 then
+                            pcall(function() z["Looted?"] = true end)
+                            Loot.done[key], Loot.wait[key] = z, nil
+                            Loot.total = Loot.total + #items
+                            local shared = 0
+                            pcall(function() shared = shareNear(z) end)
+                            if Loot.lines < 25 then
+                                Loot.lines = Loot.lines + 1
+                                local names = {}
+                                for i = 1, math.min(#items, 6) do
+                                    names[i] = items[i].name .. (items[i].count > 1 and (" x" .. items[i].count) or "")
+                                end
+                                Log(string.format("Zumbi morto: %d item(ns) derrubado(s) no chao%s: %s", #items,
+                                    shared > 0 and (" (" .. shared .. " pickup(s) na rede)") or "",
+                                    table.concat(names, ", ") .. (#items > 6 and ", ..." or "")))
+                            end
+                        elseif w.tries >= 8 then
+                            Loot.done[key], Loot.wait[key] = z, nil
+                            if Loot.warns < 5 then
+                                Loot.warns = Loot.warns + 1
+                                Log("AVISO: nao deu para derrubar o loot do zumbi (" .. #left .. " item(ns) ficaram no corpo)"
+                                    .. (err and ": " .. err:sub(1, 140) or ""))
+                            end
+                        else
+                            w.at = now + 0.5
+                        end
+                    end
+                end
+            else
+                Loot.wait[key] = nil
+            end
+        end
+    end
+    for key in pairs(Loot.wait) do if not live[key] then Loot.wait[key] = nil end end
+end
+
 local waitingHost = false
 local function HostTick(localPC, remote)
     Try("Armas", MarkWeapons)
     Try("Pickups no chao", HookDrops)
+    Try("Loot dos zumbis", function()
+        if not (localPC and Valid(localPC)) then return end
+        HookGame("/Game/AI/Zombies/BP_MasterZombie.BP_MasterZombie_C:JigMP_OnItemDropped", "loot do zumbi no chao",
+            function(self, uid, from, actorRef)
+                if lastRole ~= "host" then return end
+                local a = actorRef and actorRef:get()
+                if IsPickup(a) then SharePickup(a); Dropped.n = Dropped.n + 1 end
+            end)
+        if #remote > 0 then DropCorpseLoot(PawnOf(localPC)) end
+    end)
     Try("AppData dos amigos", Keep.flush)
     Try("Manter corpo", HookUnpossess)
     Try("Camas", HookBeds)

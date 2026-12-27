@@ -1,8 +1,8 @@
-# SurrounDead MP Fix v7.2
+# SurrounDead MP Fix v7.3
 
 Correção não oficial para jogar SurrounDead com amigos. Todo mundo instala **o mesmo pacote**: o mod descobre sozinho se o PC está hospedando ou entrando.
 
-> O jogo ainda não tem co-op oficial. Inventário, zumbis, veículos, morte e save podem falhar para quem entra. **Faça cópia do save antes.** A v6.1 foi confirmada em partida real (corrida, golpe e barra do zumbi); a v7.2 ainda precisa ser confirmada.
+> O jogo ainda não tem co-op oficial. Inventário, zumbis, veículos, morte e save podem falhar para quem entra. **Faça cópia do save antes.** A v6.1 foi confirmada em partida real (corrida, golpe e barra do zumbi); a v7.3 ainda precisa ser confirmada.
 
 ## Instalar e atualizar (um arquivo só)
 
@@ -52,12 +52,19 @@ Junte o `UE4SS.log` do **host** e o de **quem entrou**, antes de reabrir o jogo.
 | Host: `nao confirmou o personagem` | Criado no host, mas não chegou ao amigo |
 | Cliente: `PRONTO` | Personagem recebido e controles ligados |
 | Cliente: `esperando o host mandar` | Ainda conectando, ou conectado sem personagem. Se voltar ao menu em uns 20 s, o host não respondeu |
+| Host: `Zumbi morto: ... derrubado(s) no chao` | O loot do zumbi saiu do corpo e virou pickup no chão, liberado para a rede |
 
 **UE4SS abre, mas não aparece `[MPFix]` nem `[MPMenu]`, e as teclas não funcionam:** a pasta `Mods` do jogo está vazia ou incompleta. Feche o jogo e rode `atualizar.bat`, ou copie a pasta `Mods` deste repositório para `SurrounDead\Binaries\Win64`.
 
 **`Fatal Error: PS scan timed out`:** o `UE4SS.dll` é de uma versão antiga. O certo tem cerca de 20 MB (v4.0.0). Feche o jogo e instale este pacote de novo.
 
 **Janela do UE4SS toda branca:** em `UE4SS-settings.ini`, deixe `GraphicsAPI = dx11` e reabra o jogo.
+
+## v7.3 (em teste: loot do zumbi no chão)
+
+- Zumbi morto pelo host agora larga o loot no chão: assim que um zumbi com itens morre com amigos na partida, o host derruba os itens do corpo pelo caminho nativo do jogo (o mesmo de arrastar um item para fora de um contêiner), marca o corpo como saqueado e libera esses pickups para a rede. O amigo vê e pega os itens no chão (aba VICINITY), sem precisar abrir o corpo.
+- O loot continua no mundo mesmo que o mundo só rode no PC do host; o corpo em si não é mais necessário para pegar os itens.
+- No log do host aparece `Zumbi morto: N item(ns) derrubado(s) no chao: ...`.
 
 ## v7.2 (em teste: personagem guardado no AppData de cada amigo)
 
