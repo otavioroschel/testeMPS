@@ -1,8 +1,8 @@
-# SurrounDead MP Fix v7.4
+# SurrounDead MP Fix v7.5
 
 Correção não oficial para jogar SurrounDead com amigos. Todo mundo instala **o mesmo pacote**: o mod descobre sozinho se o PC está hospedando ou entrando.
 
-> O jogo ainda não tem co-op oficial. Inventário, zumbis, veículos, morte e save podem falhar para quem entra. **Faça cópia do save antes.** A v6.1 foi confirmada em partida real (corrida, golpe e barra do zumbi); a v7.4 ainda precisa ser confirmada.
+> O jogo ainda não tem co-op oficial. Inventário, zumbis, veículos, morte e save podem falhar para quem entra. **Faça cópia do save antes.** A v6.1 foi confirmada em partida real (corrida, golpe e barra do zumbi); a v7.5 ainda precisa ser confirmada.
 
 ## Instalar e atualizar (um arquivo só)
 
@@ -59,6 +59,12 @@ Junte o `UE4SS.log` do **host** e o de **quem entrou**, antes de reabrir o jogo.
 **`Fatal Error: PS scan timed out`:** o `UE4SS.dll` é de uma versão antiga. O certo tem cerca de 20 MB (v4.0.0). Feche o jogo e instale este pacote de novo.
 
 **Janela do UE4SS toda branca:** em `UE4SS-settings.ini`, deixe `GraphicsAPI = dx11` e reabra o jogo.
+
+## v7.5 (em teste: nível, XP e habilidades dos amigos)
+
+- Nível, XP, as 10 habilidades, os pontos e a árvore de habilidades de cada amigo ficam em `Mods\MPFix\amigo_NOMEDOPC_nivel.txt` no PC do host, gravados a cada 5 segundos quando mudam, e voltam quando ele entra de novo.
+- Morrer não apaga o nível. Se o nível cair, o anterior fica em `amigo_NOMEDOPC_nivel_anterior.txt`.
+- Cada amigo guarda também uma cópia no próprio PC (`MPFix_nivel.txt`), usada quando o host ainda não tem a dele.
 
 ## v7.4 (em teste: itens salvos, zumbi do amigo, cama)
 
